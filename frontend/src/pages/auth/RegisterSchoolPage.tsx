@@ -84,9 +84,7 @@ export function RegisterSchoolPage() {
     try {
       const res = await api.post('/auth/send-email-otp', { email: cleanEmail });
       toast.success(res.data.message || 'Verification code sent to your email!');
-      if (res.data.debug_code) {
-        setOtpCode(res.data.debug_code);
-      }
+      setOtpCode('');
       setResendTimer(60);
       setCanResend(false);
       setStep(2);
@@ -333,7 +331,10 @@ export function RegisterSchoolPage() {
                   <div className="mb-6">
                     <button
                       type="button"
-                      onClick={() => setStep(1)}
+                      onClick={() => {
+                        setOtpCode('');
+                        setStep(1);
+                      }}
                       className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 mb-3"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" /> Back to email
@@ -355,13 +356,18 @@ export function RegisterSchoolPage() {
                       <input
                         ref={otpInputRef}
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
                         maxLength={6}
                         required
                         value={otpCode}
                         onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                        placeholder="••••••"
-                        className="w-full text-center tracking-[12px] font-mono text-2xl font-bold py-3.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-amber-50/50 dark:bg-gray-800 text-amber-900 dark:text-amber-300 focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500 outline-none transition-all"
+                        placeholder="000000"
+                        className="w-full text-center tracking-[12px] font-mono text-2xl font-bold py-3.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-amber-50/50 dark:bg-gray-800 text-amber-900 dark:text-amber-300 placeholder:text-gray-300 dark:placeholder:text-gray-600 focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500 outline-none transition-all"
                       />
+                      <p className="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                        Check your Inbox, Updates, or Spam folder for the 6-digit code.
+                      </p>
                     </div>
 
                     <div className="flex items-center justify-between text-xs">

@@ -36,12 +36,17 @@ class Settings(BaseSettings):
     PASSWORD_RESET_EXPIRE_MINUTES: int = 15
     FRONTEND_URL: str = "http://localhost:5173"
 
-    # SMTP Email (Configured via .env or cloud environment variables)
+    # SMTP & Transactional Email (Configured via .env or cloud environment variables)
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM_EMAIL: str = ""
+    EMAIL_FROM: str = ""
+    RESEND_API_KEY: str = ""
+    BREVO_API_KEY: str = ""
+    EMAIL_RELAY_URL: str = ""
+    EMAIL_RELAY_SECRET: str = ""
 
     model_config = {
         "env_file": [".env", "../.env"],

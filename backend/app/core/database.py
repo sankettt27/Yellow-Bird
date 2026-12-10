@@ -35,12 +35,17 @@ elif "postgresql" in db_url:
     ssl_ctx.verify_mode = ssl.CERT_NONE
     connect_args = {"ssl": ssl_ctx}
 
-engine = create_async_engine(
-    db_url,
-    echo=settings.DEBUG,
-    future=True,
-    connect_args=connect_args,
-)
+engine_kwargs: dict = {
+    "echo": settings.DEBUG,
+    "future": True,
+    "connect_args": connect_args,
+    "pool_pre_ping": True,
+}
+if "sqlite" not in db_url:
+    # Recycle pooled cloud Postgres connections (Neon/Supabase) before idle timeout
+    engine_kwargs["pool_recycle"] = 300
+
+engine = create_async_engine(db_url, **engine_kwargs)
 
 async_session_factory = async_sessionmaker(
     engine,
