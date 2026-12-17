@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     EMAIL_RELAY_URL: str = ""
     EMAIL_RELAY_SECRET: str = ""
 
+    # Firebase Admin Bridge (for Mobile APK Custom Auth, FCM Push & Firestore sync)
+    FIREBASE_PROJECT_ID: str = "yellowbird-bustracker"
+    FIREBASE_SERVICE_ACCOUNT_JSON: str = ""
+    FIREBASE_CREDENTIALS_PATH: str = ""
+
     model_config = {
         "env_file": [".env", "../.env"],
         "env_file_encoding": "utf-8",

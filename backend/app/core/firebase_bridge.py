@@ -1,0 +1,484 @@
+"""
+Firebase Admin Bridge — zero-extra-dependency integration using Service Account credentials.
+Provides:
+1. RS256 Firebase Custom Auth Tokens so existing PostgreSQL-managed Driver/Parent accounts
+   sign directly into Firebase Auth without duplicating passwords.
+2. FCM HTTP v1 push notifications for background Android alerts.
+3. Optional Firestore live bus state mirror so Firebase-powered APKs and Web Admin stay in sync.
+"""
+
+import base64
+import json
+import logging
+import time
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+_GOOGLE_TOKEN_CACHE: dict[str, Any] = {"token": None, "expires_at": 0.0}
+_IDENTITY_TOOLKIT_AUD = (
+    "https://identitytoolkit.googleapis.com/"
+    "google.identity.identitytoolkit.v1.IdentityToolkit"
+)
+_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
+_FIREBASE_SCOPES = (
+    "https://www.googleapis.com/auth/cloud-platform "
+    "https://www.googleapis.com/auth/identitytoolkit "
+    "https://www.googleapis.com/auth/firebase.messaging "
+    "https://www.googleapis.com/auth/datastore"
+)
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+@lru_cache(maxsize=1)
+def _load_service_account() -> dict[str, Any] | None:
+    settings = get_settings()
+    raw = (settings.FIREBASE_SERVICE_ACCOUNT_JSON or "").strip()
+    cred_path = (settings.FIREBASE_CREDENTIALS_PATH or "").strip()
+
+    if not raw and cred_path:
+        p = Path(cred_path)
+        if p.is_file():
+            raw = p.read_text(encoding="utf-8")
+
+    if not raw:
+        return None
+
+    try:
+        if not raw.startswith("{"):
+            raw = base64.b64decode(raw).decode("utf-8")
+        info = json.loads(raw)
+        if info.get("client_email") and info.get("private_key"):
+            return info
+    except Exception as exc:
+        logger.warning("Invalid Firebase service account configuration: %s", exc)
+    return None
+
+
+def is_firebase_configured() -> bool:
+    return _load_service_account() is not None
+
+
+def _sign_rs256_jwt(payload: dict[str, Any], private_key_pem: str) -> str:
+    header = {"alg": "RS256", "typ": "JWT"}
+    segments = (
+        _b64url(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+        + "."
+        + _b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    )
+    key = serialization.load_pem_private_key(private_key_pem.encode("utf-8"), password=None)
+    signature = key.sign(segments.encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+    return f"{segments}.{_b64url(signature)}"
+
+
+def create_firebase_custom_token(
+    uid: str,
+    role: str,
+    school_id: str | None = None,
+) -> str | None:
+    """Mint a short-lived (1h) Firebase Custom Auth token signed with the service account."""
+    sa = _load_service_account()
+    if not sa or not uid:
+        return None
+
+    now = int(time.time())
+    claims: dict[str, Any] = {"role": role}
+    if school_id:
+        claims["school_id"] = school_id
+
+    payload = {
+        "iss": sa["client_email"],
+        "sub": sa["client_email"],
+        "aud": _IDENTITY_TOOLKIT_AUD,
+        "iat": now,
+        "exp": now + 3600,
+        "uid": uid,
+        "claims": claims,
+    }
+    try:
+        return _sign_rs256_jwt(payload, sa["private_key"])
+    except Exception as exc:
+        logger.warning("Failed to mint Firebase custom token: %s", exc)
+        return None
+
+
+async def _get_google_access_token() -> str | None:
+    sa = _load_service_account()
+    if not sa:
+        return None
+
+    now = time.time()
+    if _GOOGLE_TOKEN_CACHE["token"] and now < _GOOGLE_TOKEN_CACHE["expires_at"] - 60:
+        return _GOOGLE_TOKEN_CACHE["token"]
+
+    iat = int(now)
+    assertion = _sign_rs256_jwt(
+        {
+            "iss": sa["client_email"],
+            "scope": _FIREBASE_SCOPES,
+            "aud": _OAUTH_TOKEN_URL,
+            "iat": iat,
+            "exp": iat + 3600,
+        },
+        sa["private_key"],
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            res = await client.post(
+                _OAUTH_TOKEN_URL,
+                data={
+                    "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                    "assertion": assertion,
+                },
+            )
+            if res.status_code == 200:
+                body = res.json()
+                _GOOGLE_TOKEN_CACHE["token"] = body.get("access_token")
+                _GOOGLE_TOKEN_CACHE["expires_at"] = now + float(body.get("expires_in", 3600))
+                return _GOOGLE_TOKEN_CACHE["token"]
+            logger.warning("Google OAuth token exchange failed (%s): %s", res.status_code, res.text[:200])
+    except Exception as exc:
+        logger.warning("Google OAuth token request error: %s", exc)
+    return None
+
+
+async def send_fcm_push(
+    tokens: list[str],
+    title: str,
+    body: str,
+    data: dict[str, str] | None = None,
+) -> list[str]:
+    """
+    Send FCM HTTP v1 push notifications to a list of device tokens.
+    Returns list of invalid/unregistered tokens that should be pruned.
+    """
+    if not tokens:
+        return []
+
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token:
+        return []
+
+    project_id = get_settings().FIREBASE_PROJECT_ID or sa.get("project_id", "")
+    if not project_id:
+        return []
+
+    url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
+    headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+    stale_tokens: list[str] = []
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        for token in set(tokens):
+            message: dict[str, Any] = {
+                "message": {
+                    "token": token,
+                    "notification": {"title": title, "body": body},
+                    "android": {
+                        "priority": "HIGH",
+                        "notification": {
+                            "channel_id": "yellowbird_alerts",
+                            "sound": "default",
+                        },
+                    },
+                }
+            }
+            if data:
+                message["message"]["data"] = {k: str(v) for k, v in data.items()}
+
+            try:
+                res = await client.post(url, json=message, headers=headers)
+                if res.status_code == 404 or "UNREGISTERED" in res.text:
+                    stale_tokens.append(token)
+                elif res.status_code >= 400:
+                    logger.warning("FCM send failed (%s): %s", res.status_code, res.text[:200])
+            except Exception as exc:
+                logger.warning("FCM send exception: %s", exc)
+
+    return stale_tokens
+
+
+async def sync_bus_status_to_firestore(
+    bus_id: str,
+    status: str,
+    trip_id: str | None = None,
+    event_type: str | None = None,
+    message: str | None = None,
+) -> None:
+    """Mirror trip lifecycle transitions into Firestore `live_buses/{bus_id}`."""
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token or not bus_id:
+        return
+
+    project_id = get_settings().FIREBASE_PROJECT_ID or sa.get("project_id", "")
+    if not project_id:
+        return
+
+    doc_url = (
+        f"https://firestore.googleapis.com/v1/projects/{project_id}"
+        f"/databases/(default)/documents/live_buses/{bus_id}"
+        "?updateMask.fieldPaths=bus_id&updateMask.fieldPaths=status"
+        "&updateMask.fieldPaths=trip_id&updateMask.fieldPaths=event_type"
+        "&updateMask.fieldPaths=message&updateMask.fieldPaths=updated_at_ms"
+    )
+    fields: dict[str, Any] = {
+        "bus_id": {"stringValue": bus_id},
+        "status": {"stringValue": status},
+        "updated_at_ms": {"integerValue": str(int(time.time() * 1000))},
+    }
+    if trip_id is not None:
+        fields["trip_id"] = {"stringValue": trip_id}
+    if event_type is not None:
+        fields["event_type"] = {"stringValue": event_type}
+    if message is not None:
+        fields["message"] = {"stringValue": message}
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            await client.patch(
+                doc_url,
+                json={"fields": fields},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+    except Exception as exc:
+        logger.warning("Firestore bus status sync warning: %s", exc)
+
+
+def _to_fs_value(value: Any) -> dict[str, Any]:
+    """Convert a Python JSON-compatible value into Firestore REST Value format."""
+    if value is None:
+        return {"nullValue": None}
+    if isinstance(value, bool):
+        return {"booleanValue": value}
+    if isinstance(value, int):
+        return {"integerValue": str(value)}
+    if isinstance(value, float):
+        return {"doubleValue": value}
+    if isinstance(value, list):
+        return {"arrayValue": {"values": [_to_fs_value(v) for v in value]}}
+    if isinstance(value, dict):
+        return {"mapValue": {"fields": {str(k): _to_fs_value(v) for k, v in value.items()}}}
+    return {"stringValue": str(value)}
+
+
+def _from_fs_value(val: dict[str, Any]) -> Any:
+    """Convert a Firestore REST Value back to a Python native value."""
+    if "nullValue" in val:
+        return None
+    if "booleanValue" in val:
+        return val["booleanValue"]
+    if "integerValue" in val:
+        return int(val["integerValue"])
+    if "doubleValue" in val:
+        return float(val["doubleValue"])
+    if "stringValue" in val:
+        return val["stringValue"]
+    if "timestampValue" in val:
+        return val["timestampValue"]
+    if "arrayValue" in val:
+        return [_from_fs_value(v) for v in val["arrayValue"].get("values", [])]
+    if "mapValue" in val:
+        return {k: _from_fs_value(v) for k, v in val["mapValue"].get("fields", {}).items()}
+    return None
+
+
+def _get_project_id(sa: dict[str, Any]) -> str:
+    return get_settings().FIREBASE_PROJECT_ID or sa.get("project_id", "")
+
+
+async def firebase_auth_batch_upsert(users_payload: list[dict[str, Any]]) -> bool:
+    """
+    Mirror PostgreSQL users (including bcrypt password hashes and custom role claims)
+    into Firebase Authentication using Identity Toolkit accounts:batchCreate.
+    """
+    if not users_payload:
+        return True
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token:
+        return False
+
+    project_id = _get_project_id(sa)
+    if not project_id:
+        return False
+
+    url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:batchCreate"
+    lookup_url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:lookup"
+    delete_url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:delete"
+    headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+
+    ok = True
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for i in range(0, len(users_payload), 100):
+                chunk = users_payload[i : i + 100]
+                res = await client.post(
+                    url,
+                    json={"hashAlgorithm": "BCRYPT", "users": chunk},
+                    headers=headers,
+                )
+                if res.status_code >= 400:
+                    logger.warning("Firebase Auth batchCreate error (%s): %s", res.status_code, res.text[:250])
+                    ok = False
+                    continue
+
+                errors = res.json().get("error") or []
+                if not errors:
+                    continue
+
+                # Resolve DUPLICATE_EMAIL conflicts where Firebase holds an older UID for the same email
+                retry_records: list[dict[str, Any]] = []
+                conflict_emails: list[str] = []
+                for err_item in errors:
+                    idx = err_item.get("index")
+                    msg = str(err_item.get("message", ""))
+                    if isinstance(idx, int) and 0 <= idx < len(chunk) and ("DUPLICATE_EMAIL" in msg or "EMAIL_EXISTS" in msg):
+                        rec = chunk[idx]
+                        retry_records.append(rec)
+                        if rec.get("email"):
+                            conflict_emails.append(rec["email"])
+                    else:
+                        logger.warning("Firebase Auth import item error: %s", err_item)
+
+                if conflict_emails:
+                    lk = await client.post(lookup_url, json={"email": conflict_emails}, headers=headers)
+                    if lk.status_code == 200:
+                        for existing in lk.json().get("users", []):
+                            old_uid = existing.get("localId")
+                            em = (existing.get("email") or "").lower()
+                            target = next((r for r in retry_records if (r.get("email") or "").lower() == em), None)
+                            if old_uid and target and old_uid != target.get("localId"):
+                                await client.post(delete_url, json={"localId": old_uid}, headers=headers)
+                    if retry_records:
+                        r2 = await client.post(
+                            url,
+                            json={"hashAlgorithm": "BCRYPT", "users": retry_records},
+                            headers=headers,
+                        )
+                        if r2.status_code >= 400 or r2.json().get("error"):
+                            logger.warning("Firebase Auth conflict retry errors: %s", r2.text[:250])
+    except Exception as exc:
+        logger.warning("Firebase Auth batch upsert exception: %s", exc)
+        return False
+    return ok
+
+
+async def firebase_auth_delete_user(local_id: str) -> bool:
+    """Remove a deleted user from Firebase Authentication."""
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token or not local_id:
+        return False
+    project_id = _get_project_id(sa)
+    if not project_id:
+        return False
+
+    url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:delete"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            res = await client.post(
+                url,
+                json={"localId": local_id},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            return res.status_code == 200
+    except Exception as exc:
+        logger.warning("Firebase Auth delete error: %s", exc)
+        return False
+
+
+async def firestore_commit_writes(
+    upserts: list[tuple[str, str, dict[str, Any]]] | None = None,
+    deletes: list[tuple[str, str]] | None = None,
+) -> bool:
+    """
+    Batch-write and/or delete Firestore documents via REST documents:commit (chunks of 400).
+    Each upsert item is (collection, document_id, fields_dict).
+    """
+    upserts = upserts or []
+    deletes = deletes or []
+    if not upserts and not deletes:
+        return True
+
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token:
+        return False
+    project_id = _get_project_id(sa)
+    if not project_id:
+        return False
+
+    base_doc = f"projects/{project_id}/databases/(default)/documents"
+    writes: list[dict[str, Any]] = []
+    for collection, doc_id, data in upserts:
+        writes.append({
+            "update": {
+                "name": f"{base_doc}/{collection}/{doc_id}",
+                "fields": {str(k): _to_fs_value(v) for k, v in data.items()},
+            }
+        })
+    for collection, doc_id in deletes:
+        writes.append({"delete": f"{base_doc}/{collection}/{doc_id}"})
+
+    commit_url = f"https://firestore.googleapis.com/v1/{base_doc}:commit"
+    headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+    ok = True
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for i in range(0, len(writes), 400):
+                res = await client.post(
+                    commit_url,
+                    json={"writes": writes[i : i + 400]},
+                    headers=headers,
+                )
+                if res.status_code >= 400:
+                    logger.warning("Firestore commit error (%s): %s", res.status_code, res.text[:250])
+                    ok = False
+    except Exception as exc:
+        logger.warning("Firestore commit exception: %s", exc)
+        return False
+    return ok
+
+
+async def firestore_list_collection(collection: str, page_size: int = 200) -> list[dict[str, Any]]:
+    """Fetch documents from a top-level Firestore collection as Python dicts."""
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token:
+        return []
+    project_id = _get_project_id(sa)
+    if not project_id:
+        return []
+
+    url = (
+        f"https://firestore.googleapis.com/v1/projects/{project_id}"
+        f"/databases/(default)/documents/{collection}?pageSize={page_size}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.get(url, headers={"Authorization": f"Bearer {access_token}"})
+            if res.status_code != 200:
+                return []
+            docs = res.json().get("documents", [])
+            parsed: list[dict[str, Any]] = []
+            for d in docs:
+                item = {k: _from_fs_value(v) for k, v in d.get("fields", {}).items()}
+                item["_doc_id"] = d.get("name", "").rsplit("/", 1)[-1]
+                parsed.append(item)
+            return parsed
+    except Exception as exc:
+        logger.warning("Firestore list %s warning: %s", collection, exc)
+        return []

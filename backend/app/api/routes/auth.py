@@ -10,6 +10,7 @@ from sqlalchemy import delete, select
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password, create_access_token
 from app.core.email import send_password_reset_email, send_otp_email
+from app.core.firebase_bridge import create_firebase_custom_token
 from app.models.user import User
 from app.models.driver import Driver
 from app.models.parent import Parent
@@ -121,9 +122,15 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
     await db.commit()
 
     token = create_access_token(data=token_data)
+    firebase_token = create_firebase_custom_token(
+        uid=user.id,
+        role=user.role.value,
+        school_id=user.school_id,
+    )
 
     return TokenResponse(
         access_token=token,
+        firebase_token=firebase_token,
         user=UserResponse.model_validate(user),
     )
 
@@ -174,6 +181,17 @@ async def register_user(
 async def get_profile(current_user: User = Depends(get_current_user)):
     """Get the current authenticated user's profile."""
     return UserResponse.model_validate(current_user)
+
+
+@router.post("/firebase-token")
+async def get_firebase_token(current_user: User = Depends(get_current_user)):
+    """Mint a short-lived Firebase Custom Auth token for the current session."""
+    firebase_token = create_firebase_custom_token(
+        uid=current_user.id,
+        role=current_user.role.value,
+        school_id=current_user.school_id,
+    )
+    return {"firebase_token": firebase_token}
 
 
 @router.patch("/me", response_model=UserResponse)

@@ -13,6 +13,7 @@ from app.models.trip import Trip, TripLocation
 from app.models.notification import Notification
 from app.models.password_reset import PasswordResetToken
 from app.models.email_otp import EmailOTP
+from app.models.device_token import DeviceToken
 from app.models.enums import (
     UserRole, BusStatus, DriverStatus,
     TripStatus, TripType, NotificationType,
@@ -22,7 +23,7 @@ from app.models.enums import (
 __all__ = [
     "School", "User", "Driver", "Parent", "Bus",
     "Route", "BusStop", "RouteStop", "RouteProgress", "Student",
-    "Trip", "TripLocation", "Notification", "PasswordResetToken", "EmailOTP",
+    "Trip", "TripLocation", "Notification", "PasswordResetToken", "EmailOTP", "DeviceToken",
     "UserRole", "BusStatus", "DriverStatus",
     "TripStatus", "TripType", "NotificationType",
     "RouteStatus",

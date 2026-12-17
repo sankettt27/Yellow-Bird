@@ -7,12 +7,13 @@ from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, func
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db, async_session_factory
 from app.core.security import decode_access_token
-from app.models import Trip, Bus, Driver, TripLocation
+from app.core.firebase_bridge import send_fcm_push, sync_bus_status_to_firestore
+from app.models import Trip, Bus, Driver, TripLocation, DeviceToken
 from app.models.enums import TripStatus, BusStatus, DriverStatus, UserRole
 from app.schemas import TripCreate, TripResponse, LocationUpdate, PaginatedResponse
 from app.api.deps import get_current_user
@@ -34,6 +35,40 @@ def _calculate_trip_age_hours(started_at: datetime | None) -> float:
     now = datetime.now(timezone.utc)
     started = started_at if started_at.tzinfo is not None else started_at.replace(tzinfo=timezone.utc)
     return (now - started).total_seconds() / 3600
+
+
+async def _dispatch_parent_push(
+    db: AsyncSession,
+    user_ids: list[str],
+    title: str,
+    body: str,
+    event_type: str,
+    bus_id: str,
+    trip_id: str,
+) -> None:
+    """Send FCM push notifications to registered parent devices and prune dead tokens."""
+    if not user_ids:
+        return
+    tok_res = await db.execute(
+        select(DeviceToken.fcm_token).where(DeviceToken.user_id.in_(set(user_ids)))
+    )
+    tokens = [row[0] for row in tok_res.all() if row[0]]
+    if not tokens:
+        return
+    stale = await send_fcm_push(
+        tokens=tokens,
+        title=title,
+        body=body,
+        data={
+            "event_type": event_type,
+            "bus_id": bus_id,
+            "trip_id": trip_id,
+            "route": "/parent/tracking",
+        },
+    )
+    if stale:
+        await db.execute(delete(DeviceToken).where(DeviceToken.fcm_token.in_(stale)))
+        await db.commit()
 
 
 # ─── REST: Trip Lifecycle ────────────────────────────────────
@@ -115,6 +150,7 @@ async def start_trip(
     await db.flush()
 
     # ─── Create DB notifications for all parents of students on this bus ─────
+    parent_user_ids: list[str] = []
     if bus:
         students_result = await db.execute(
             select(Student)
@@ -128,6 +164,7 @@ async def start_trip(
 
         for student in students:
             if student.parent and student.parent.user_id:
+                parent_user_ids.append(student.parent.user_id)
                 notif = Notification(
                     school_id=bus.school_id,
                     user_id=student.parent.user_id,
@@ -156,6 +193,23 @@ async def start_trip(
     )
 
     await db.commit()
+    await sync_bus_status_to_firestore(
+        bus_id=data.bus_id,
+        status="in_progress",
+        trip_id=trip.id,
+        event_type="TRIP_STARTED",
+        message=f"Bus {bus.bus_number if bus else ''} has started its trip!",
+    )
+    if bus:
+        await _dispatch_parent_push(
+            db=db,
+            user_ids=parent_user_ids,
+            title=f"Bus {bus.bus_number} started",
+            body=f"Driver {current_user.full_name or 'assigned'} has started the trip. Tap to track live.",
+            event_type="TRIP_STARTED",
+            bus_id=data.bus_id,
+            trip_id=trip.id,
+        )
     return TripResponse.model_validate(trip)
 
 
@@ -193,6 +247,7 @@ async def end_trip(
     await db.flush()
 
     # ─── Create DB notifications for all parents of students on this bus ─────
+    parent_user_ids: list[str] = []
     if bus:
         students_result = await db.execute(
             select(Student)
@@ -203,6 +258,7 @@ async def end_trip(
 
         for student in students:
             if student.parent and student.parent.user_id:
+                parent_user_ids.append(student.parent.user_id)
                 notif = Notification(
                     school_id=bus.school_id,
                     user_id=student.parent.user_id,
@@ -229,6 +285,23 @@ async def end_trip(
     )
 
     await db.commit()
+    await sync_bus_status_to_firestore(
+        bus_id=trip.bus_id,
+        status="completed",
+        trip_id=trip.id,
+        event_type="TRIP_ENDED",
+        message="The bus trip has been completed.",
+    )
+    if bus:
+        await _dispatch_parent_push(
+            db=db,
+            user_ids=parent_user_ids,
+            title=f"Bus {bus.bus_number} trip completed",
+            body="The school bus trip has been completed.",
+            event_type="TRIP_ENDED",
+            bus_id=trip.bus_id,
+            trip_id=trip.id,
+        )
     return TripResponse.model_validate(trip)
 
 
