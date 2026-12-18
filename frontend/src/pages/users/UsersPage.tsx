@@ -105,7 +105,13 @@ function CreateUserModal({ open, onClose, schoolId }: { open: boolean; onClose: 
       onClose();
       toast.success('User created successfully');
     },
-    onError: (err: any) => toast.error(err.response?.data?.detail || 'Failed to create user'),
+    onError: (err: any) => {
+      const detail = err.response?.data?.detail;
+      const message = Array.isArray(detail)
+        ? detail.map((item: any) => item?.msg || item?.message || String(item)).join('; ')
+        : detail || err.response?.data?.message || err.message || 'Failed to create user';
+      toast.error(`Failed to create user: ${message}`);
+    },
   });
 
   if (!open) return null;
