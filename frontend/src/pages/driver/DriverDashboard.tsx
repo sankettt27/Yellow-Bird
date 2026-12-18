@@ -21,7 +21,6 @@ import { useTripStore } from '@/stores/tripStore';
 import { useRouteBuilderStore } from '@/stores/routeBuilderStore';
 import { DriverBusTab } from './DriverBusTab';
 import { LiveRouteBuilder } from './LiveRouteBuilder';
-import { VideoSplashScreen } from '@/components/ui/VideoSplashScreen';
 import api from '@/lib/api';
 import { fetchDriverView, isMobileRuntime } from '@/lib/firebaseMobile';
 import {
@@ -293,7 +292,6 @@ export function DriverDashboard() {
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
   const [showMap, setShowMap] = useState(true);
-  const [showSplash, setShowSplash] = useState(true);
   const [hasAttemptedStart, setHasAttemptedStart] = useState(false);
   const [readiness, setReadiness] = useState<TrackingPermissionsStatus | null>(null);
 
@@ -430,8 +428,6 @@ export function DriverDashboard() {
 
   return (
     <>
-      {showSplash && <VideoSplashScreen onComplete={() => setShowSplash(false)} />}
-
       {/* Live Route Builder */}
       <AnimatePresence>
         {user?.role === "bus_coordinator" && busAssigned && <LiveRouteBuilder uid={user.id} busId={busAssigned} />}

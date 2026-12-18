@@ -16,7 +16,6 @@ import { WebSocketManager } from '@/lib/socket';
 import { subscribeBusFromFirebase } from '@/lib/firebaseLive';
 import { fetchParentView, isMobileRuntime, subscribeParentView } from '@/lib/firebaseMobile';
 import { useAuthStore } from '@/stores/authStore';
-import { VideoSplashScreen } from '@/components/ui/VideoSplashScreen';
 import { NotificationPermBanner } from '@/components/ui/NotificationPermBanner';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -59,7 +58,6 @@ export function ParentDashboard() {
   const { user } = useAuthStore();
   const socketsRef = useRef<Record<string, WebSocketManager>>({});
   const firebaseUnsubsRef = useRef<Record<string, () => void>>({});
-  const [showSplash, setShowSplash] = useState(true);
   const notificationPrefs = useSettingsStore((state) => state.notificationPrefs);
 
   const { data, isLoading, error, refetch, isFetching } = useQuery<ParentBusInfoResponse>({
@@ -265,7 +263,6 @@ export function ParentDashboard() {
 
   return (
     <>
-      {showSplash && <VideoSplashScreen onComplete={() => setShowSplash(false)} />}
       <div className="p-4 space-y-4">
         {/* Header */}
         <div className="flex items-center justify-between">
