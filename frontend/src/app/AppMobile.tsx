@@ -5,6 +5,8 @@
 
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useEffect } from 'react';
+import { registerPlugin } from '@capacitor/core';
+const launchScreen = registerPlugin<{ ready(): Promise<void> }>('LaunchScreen');
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from '@/stores/authStore';
@@ -108,6 +110,13 @@ function NotFoundMobile() {
 }
 
 export default function AppMobile() {
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const frame = requestAnimationFrame(() => {
+      void launchScreen.ready().catch(() => {});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   useEffect(() => {
     if (!isNativeAndroid()) return;
     if (localStorage.getItem('yb_startup_perms_asked') === '1') return;
