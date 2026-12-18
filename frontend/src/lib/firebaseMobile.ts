@@ -26,6 +26,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
+import api from '@/lib/api';
 import { ROLES, type UserRole } from '@/lib/constants';
 import type { Bus, Driver, Trip, User } from '@/types';
 
@@ -191,8 +192,9 @@ export async function firebaseMobileLogin(
       const bridged = await signInWithCustomToken(auth, payload.firebase_token);
       const snap = await getDoc(doc(db, 'users', bridged.user.uid));
       const user = snap.exists() ? docToUser(bridged.user.uid, snap.data()) : payload.user as User;
-      const token = await bridged.user.getIdToken();
-      return { token, user };
+      // Keep the backend JWT for the coordinator fallback endpoint while the
+      // Firebase custom-token session serves Firestore reads.
+      return { token: payload.access_token, user };
     } catch (bridgeError: any) {
       throw new Error(bridgeError?.message || mapFirebaseAuthError(firebaseError));
     }
@@ -277,8 +279,18 @@ export async function fetchFirebaseSchools(): Promise<FirebasePublicSchool[]> {
 }
 
 export async function fetchDriverView(userId: string, role?: string): Promise<DriverViewDoc | null> {
-  const snap = await getDoc(doc(db, role === 'bus_coordinator' ? 'coordinator_views' : 'driver_views', userId));
-  return snap.exists() ? (snap.data() as DriverViewDoc) : null;
+  const collectionName = role === 'bus_coordinator' ? 'coordinator_views' : 'driver_views';
+  const snap = await getDoc(doc(db, collectionName, userId));
+  if (snap.exists()) return snap.data() as DriverViewDoc;
+  if (role === 'bus_coordinator') {
+    try {
+      const response = await api.get<DriverViewDoc>('/coordinators/me');
+      return response.data;
+    } catch {
+      // The caller renders the profile-not-found state with a retry path.
+    }
+  }
+  return null;
 }
 
 export function subscribeDriverView(
