@@ -3,10 +3,12 @@
  * This is a standalone app with its own routing, separate from the Admin portal.
  */
 
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from '@/stores/authStore';
+import { isNativeAndroid, requestStartupNotificationPermission } from '@/lib/backgroundTracking';
 import { ROLES } from '@/lib/constants';
 
 // Layout
@@ -40,6 +42,7 @@ const queryClient = new QueryClient({
  * Redirects to login if not authenticated.
  */
 function MobileGuard() {
+  const { pathname } = useLocation();
   const { isAuthenticated, user } = useAuthStore();
 
   if (!isAuthenticated || !user) {
@@ -69,6 +72,8 @@ function MobileGuard() {
     );
   }
 
+  if (pathname.startsWith('/driver') && user.role === ROLES.PARENT) return <Navigate to="/parent" replace />;
+  if (pathname.startsWith('/parent') && user.role !== ROLES.PARENT) return <Navigate to="/driver" replace />;
   return <MobileLayout />;
 }
 
@@ -79,7 +84,7 @@ function MobileRedirect() {
   const { isAuthenticated, user } = useAuthStore();
 
   if (isAuthenticated && user) {
-    if (user.role === ROLES.DRIVER) return <Navigate to="/driver" replace />;
+    if ((user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR)) return <Navigate to="/driver" replace />;
     if (user.role === ROLES.PARENT) return <Navigate to="/parent" replace />;
     // Admin users on mobile app — redirect to admin portal
     return <Navigate to="/admin/" replace />;
@@ -103,6 +108,13 @@ function NotFoundMobile() {
 }
 
 export default function AppMobile() {
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    if (localStorage.getItem('yb_startup_perms_asked') === '1') return;
+    localStorage.setItem('yb_startup_perms_asked', '1');
+    void requestStartupNotificationPermission().catch(() => {});
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>

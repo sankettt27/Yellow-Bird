@@ -12,6 +12,12 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
+import {
+  fetchDriverView,
+  fetchFirebaseSchools,
+  firebaseUpdateProfile,
+  isMobileRuntime,
+} from '@/lib/firebaseMobile';
 import type { Driver } from '@/types';
 import { useAuthStore } from '@/stores/authStore';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -137,18 +143,25 @@ export function DriverProfileTab() {
   const { data: schools = [] } = useQuery<PublicSchool[]>({
     queryKey: ['public-schools'],
     queryFn: async () => {
+      if (isMobileRuntime()) {
+        return fetchFirebaseSchools();
+      }
       const res = await api.get('/schools/public');
       return res.data;
     },
   });
 
-  const { data: driver } = useQuery<Driver>({
-    queryKey: ['driver-me'],
+  const { data: driver } = useQuery<Driver | null>({
+    queryKey: ['driver-me', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        const view = await fetchDriverView(user.id, user.role);
+        return view?.driver ?? null;
+      }
       const res = await api.get('/drivers/me');
       return res.data;
     },
-    enabled: user?.role === 'driver',
+    enabled: user?.role === 'driver' || user?.role === 'bus_coordinator',
   });
 
   useEffect(() => {
@@ -165,26 +178,37 @@ export function DriverProfileTab() {
   const handleSaveProfile = async () => {
     setIsSaving(true);
     try {
-      // 1. Update auth user details (name, phone, school_id)
-      const authRes = await api.patch('/auth/me', {
-        full_name: fullName,
-        phone: phone || null,
-      });
-      updateUser(authRes.data);
-
-      // 2. Update driver profile details if driver record exists
-      if (driver) {
-        await api.patch('/drivers/me', {
+      if (isMobileRuntime() && user?.id) {
+        await firebaseUpdateProfile(user.id, {
+          full_name: fullName,
+          phone: phone || null,
           license_number: licenseNumber || null,
           emergency_contact: emergencyContact || null,
         });
+        updateUser({ full_name: fullName, phone: phone || null });
         queryClient.invalidateQueries({ queryKey: ['driver-me'] });
+      } else {
+        // 1. Update auth user details (name, phone, school_id)
+        const authRes = await api.patch('/auth/me', {
+          full_name: fullName,
+          phone: phone || null,
+        });
+        updateUser(authRes.data);
+
+        // 2. Update driver profile details if driver record exists
+        if (driver) {
+          await api.patch('/drivers/me', {
+            license_number: licenseNumber || null,
+            emergency_contact: emergencyContact || null,
+          });
+          queryClient.invalidateQueries({ queryKey: ['driver-me'] });
+        }
       }
 
       toast.success('Driver profile updated successfully!');
       setIsEditing(false);
     } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Failed to update driver profile';
+      const msg = err.response?.data?.detail || err?.message || 'Failed to update driver profile';
       toast.error(msg);
     } finally {
       setIsSaving(false);
@@ -210,7 +234,7 @@ export function DriverProfileTab() {
             <p className="text-white/60 text-xs mt-0.5 truncate">{user?.email}</p>
             <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 text-[10px] font-bold uppercase tracking-wider">
               <Shield className="w-3 h-3" />
-              Driver
+              {user?.role === 'bus_coordinator' ? 'Bus Coordinator' : 'Driver'}
             </div>
           </div>
         </div>
@@ -229,7 +253,7 @@ export function DriverProfileTab() {
             Personal & License Information
           </h3>
 
-          {!isEditing ? (
+          {user?.role === 'bus_coordinator' ? null : !isEditing ? (
             <button
               onClick={() => setIsEditing(true)}
               className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-500/10 rounded-xl hover:bg-brand-100 transition-colors"

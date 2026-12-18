@@ -6,18 +6,21 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { MapContainer, TileLayer, Marker, Popup, useMap, Circle } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bus, MapPin, Navigation, Phone, Info, Clock,
-  RefreshCw, ChevronDown, ChevronUp,
+  RefreshCw, ChevronDown, ChevronUp, LocateFixed,
 } from 'lucide-react';
 import api from '@/lib/api';
-import toast from 'react-hot-toast';
 import { WebSocketManager } from '@/lib/socket';
+import { subscribeBusFromFirebase, type BusTelemetryStatus } from '@/lib/firebaseLive';
+import { fetchParentView, isMobileRuntime, subscribeParentView } from '@/lib/firebaseMobile';
+import { useAuthStore } from '@/stores/authStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import type { LocationData } from '@/types';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -26,8 +29,8 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-  iconUrl:       'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-  shadowUrl:     'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+  iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
+  shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
 });
 
 // ─── Haversine distance (metres) ────────────────────────────────
@@ -147,10 +150,12 @@ function MapFlyTo({ target }: { target: FlyTarget | null }) {
 
 // ─── Main Component ──────────────────────────────────────────────
 export function ParentTrackingTab() {
-  const [liveLocations, setLiveLocations]   = useState<Record<string, LocationData>>({});
-  const [selectedIdx, setSelectedIdx]       = useState(0);
-  const [flyTarget, setFlyTarget]           = useState<FlyTarget | null>(null);
-  const [cardCollapsed, setCardCollapsed]   = useState(false);
+  const { user } = useAuthStore();
+  const [liveLocations, setLiveLocations] = useState<Record<string, LocationData>>({});
+  const [busStatuses, setBusStatuses] = useState<Record<string, BusTelemetryStatus>>({});
+  const [params, setParams] = useSearchParams();
+  const [flyTarget, setFlyTarget] = useState<FlyTarget | null>(null);
+  const [cardCollapsed, setCardCollapsed] = useState(false);
   const { mapStyle } = useSettingsStore();
 
   const flyToCoords = useCallback((coords: [number, number], zoom = 16) => {
@@ -158,16 +163,28 @@ export function ParentTrackingTab() {
   }, []);
 
   const { data: busInfo, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['parent-bus-info'],
+    queryKey: ['parent-bus-info', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        return fetchParentView(user.id);
+      }
       const res = await api.get('/parents/me/bus-info');
       return res.data;
     },
-    refetchInterval: 30_000,
+    enabled: !!user?.id,
+    refetchInterval: isMobileRuntime() ? false : 30_000,
   });
 
+  useEffect(() => {
+    if (!isMobileRuntime() || !user?.id) return;
+    return subscribeParentView(user.id, () => {
+      void refetch();
+    });
+  }, [user?.id, refetch]);
+
   const children: any[] = busInfo?.children ?? [];
-  const child  = children[selectedIdx];
+  const selectedId = params.get('child');
+  const child = selectedId ? children.find(c => c.student_id === selectedId) : children[0];
 
   // Refresh bus assignment data and keep the map centered on the registered pickup stop.
   const handleRefresh = useCallback(() => {
@@ -184,66 +201,106 @@ export function ParentTrackingTab() {
     }
   }, [child?.student_id, flyToCoords]);
 
-  // WebSocket live GPS
+  // Live GPS via Firebase Firestore/RTDB + WebSocket fallback
   useEffect(() => {
     if (children.length === 0) return;
     const sockets: WebSocketManager[] = [];
+    const firebaseUnsubs: Array<() => void> = [];
     const busIds = [...new Set(children.map((c) => c.bus_id).filter(Boolean))] as string[];
 
     busIds.forEach((busId) => {
-      const socket = new WebSocketManager();
-      socket.connectSubscriber(busId);
-      socket.onMessage((msg: any) => {
-        if (msg.event_type === 'TRIP_STARTED' || msg.type === 'TRIP_STARTED') {
-          LocalNotifications.schedule({
-            notifications: [{
-              title: 'Bus started',
-              body: msg.payload?.message || `The bus has started its trip!`,
-              id: Math.floor(Math.random() * 2000000000),
-              schedule: { at: new Date(Date.now() + 100) },
-            }]
-          });
-          refetch(); // Fetch latest bus status from backend
-        } else if (msg.event_type === 'TRIP_ENDED' || msg.type === 'TRIP_ENDED') {
-          LocalNotifications.schedule({
-            notifications: [{
-              title: 'Trip ended',
-              body: msg.payload?.message || `The bus trip has been completed.`,
-              id: Math.floor(Math.random() * 2000000000),
-              schedule: { at: new Date(Date.now() + 100) },
-            }]
-          });
-          setLiveLocations((prev) => {
-            const next = { ...prev };
-            delete next[busId];
-            return next;
-          });
+      const unsub = subscribeBusFromFirebase(busId, {
+        onLocation: (loc) => {
+          setLiveLocations((prev) => ({ ...prev, [busId]: loc }));
+        },
+        onStatus: (status) => {
+          setBusStatuses((prev) => ({ ...prev, [busId]: status }));
+          if (status.health === 'ended') {
+            setLiveLocations((prev) => {
+              const next = { ...prev };
+              delete next[busId];
+              return next;
+            });
+          }
+        },
+        onTripEvent: (eventType) => {
+          if (eventType === 'TRIP_ENDED') {
+            setLiveLocations((prev) => {
+              const next = { ...prev };
+              delete next[busId];
+              return next;
+            });
+          }
           refetch();
-        } else if (msg.type === 'UPDATE') {
-          setLiveLocations((prev) => ({ ...prev, [msg.bus_id]: msg.data }));
-        } else if (msg.latitude !== undefined && msg.longitude !== undefined) {
-          // Backend sends raw location data directly to bus-specific subscribers
-          setLiveLocations((prev) => ({ ...prev, [busId]: msg }));
-        }
+        },
       });
-      sockets.push(socket);
+      firebaseUnsubs.push(unsub);
+
+      if (!isMobileRuntime()) {
+        const socket = new WebSocketManager();
+        socket.connectSubscriber(busId);
+        socket.onMessage((msg: any) => {
+          if (msg.event_type === 'TRIP_STARTED' || msg.type === 'TRIP_STARTED') {
+            LocalNotifications.schedule({
+              notifications: [{
+                title: 'Bus started',
+                body: msg.payload?.message || `The bus has started its trip!`,
+                id: Math.floor(Math.random() * 2000000000),
+                schedule: { at: new Date(Date.now() + 100) },
+              }]
+            });
+            refetch(); // Fetch latest bus status from backend
+          } else if (msg.event_type === 'TRIP_ENDED' || msg.type === 'TRIP_ENDED') {
+            LocalNotifications.schedule({
+              notifications: [{
+                title: 'Trip ended',
+                body: msg.payload?.message || `The bus trip has been completed.`,
+                id: Math.floor(Math.random() * 2000000000),
+                schedule: { at: new Date(Date.now() + 100) },
+              }]
+            });
+            setLiveLocations((prev) => {
+              const next = { ...prev };
+              delete next[busId];
+              return next;
+            });
+            refetch();
+          } else if (msg.type === 'UPDATE') {
+            setLiveLocations((prev) => ({ ...prev, [msg.bus_id]: msg.data }));
+          } else if (msg.latitude !== undefined && msg.longitude !== undefined) {
+            // Backend sends raw location data directly to bus-specific subscribers
+            setLiveLocations((prev) => ({ ...prev, [busId]: msg }));
+          }
+        });
+        sockets.push(socket);
+      }
     });
 
-    return () => sockets.forEach((s) => s.disconnect());
+    return () => {
+      sockets.forEach((s) => s.disconnect());
+      firebaseUnsubs.forEach((fn) => fn());
+    };
   }, [children.map((c) => c.bus_id).join(',')]);
 
   // ── Derived values ───────────────────────────────────────────
   const liveLocation = child?.bus_id ? liveLocations[child.bus_id] : null;
-  const isLive = !!liveLocation;
+  const busTelemetry = child?.bus_id ? busStatuses[child.bus_id] : null;
+  const isStaleOrInterrupted =
+    busTelemetry?.health === 'interrupted' ||
+    busTelemetry?.health === 'offline' ||
+    busTelemetry?.health === 'gps_lost';
+  const isLive =
+    !!liveLocation &&
+    busTelemetry?.health !== 'interrupted' &&
+    busTelemetry?.health !== 'offline' &&
+    busTelemetry?.health !== 'gps_lost';
 
-  // ONLY use live WebSocket GPS data for the bus position.
-  // We intentionally do NOT fall back to bus_latitude/bus_longitude from the DB
-  // because that is the last known position from a previous trip and would show
-  // the bus on the map even when the driver hasn't started the trip.
+  // ONLY use live GPS data for the bus position.
+  // Preserve last valid location from the active session when signal is interrupted, labeled clearly.
   const displayBusLocation = liveLocation ?? null;
 
-  // Bus marker is ONLY visible when live data is streaming
-  const showBusMarker = isLive && !!displayBusLocation;
+  // Bus marker is visible when live or holding a last-known position during an interrupted trip
+  const showBusMarker = !!displayBusLocation;
 
   // The parent map is anchored to the assigned pickup stop, never the parent's GPS.
   const distanceToBus =
@@ -263,6 +320,12 @@ export function ParentTrackingTab() {
         : [20.5937, 78.9629];
 
   // ── No children ──────────────────────────────────────────────
+  if (!isLoading && selectedId && !child && children.length > 0) {
+    return <div className="p-6 text-center">
+      <p>This child is no longer available in your account.</p>
+      <button className="mt-3 underline" onClick={() => setParams({}, { replace: true })}>Choose an assigned bus</button>
+    </div>;
+  }
   if (!isLoading && children.length === 0) {
     return (
       <div style={{ height: 'calc(100dvh - 130px)' }} className="flex flex-col items-center justify-center p-6 text-center bg-gray-50">
@@ -293,13 +356,12 @@ export function ParentTrackingTab() {
         {/* Child Selector */}
         {children.length > 1 && (
           <div className="absolute top-4 left-4 right-14 z-[500] flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
-            {children.map((c: any, i: number) => (
+            {children.map((c: any) => (
               <button
-                key={i}
-                onClick={() => setSelectedIdx(i)}
-                className={`px-4 py-2.5 rounded-full text-sm font-bold whitespace-nowrap shadow-md flex-shrink-0 transition-all ${
-                  selectedIdx === i ? 'bg-brand-500 text-white' : 'bg-white text-gray-700 border border-gray-200'
-                }`}
+                key={c.student_id}
+                onClick={() => setParams({ child: c.student_id }, { replace: true })}
+                className={`px-4 py-2.5 rounded-full text-sm font-bold whitespace-nowrap shadow-md flex-shrink-0 transition-all ${child?.student_id === c.student_id ? 'bg-brand-500 text-white' : 'bg-white text-gray-700 border border-gray-200'
+                  }`}
               >
                 {c.student_name.split(' ')[0]}'s Bus
               </button>
@@ -320,12 +382,20 @@ export function ParentTrackingTab() {
           </button>
         </div>
 
-        {/* Offline notice pill on map */}
+        {/* Status / Interruption Banner on map */}
         {!isLive && (
           <div className={`absolute ${children.length > 1 ? 'top-16' : 'top-4'} left-4 right-16 z-[400] pointer-events-none`}>
-            <div className="bg-white/95 backdrop-blur-sm px-3.5 py-1.5 rounded-full shadow-md border border-gray-200/80 text-[11px] font-medium text-gray-600 flex items-center gap-1.5 w-fit">
-              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-              <span className="truncate">Bus offline — Live GPS starts when driver begins trip</span>
+            <div className="bg-white/95 backdrop-blur-sm px-3.5 py-2 rounded-2xl shadow-md border border-[#E7DFD0] text-[11px] font-medium text-[#35433B] flex items-center gap-2 w-fit max-w-full">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${isStaleOrInterrupted ? 'bg-[#F4A261]' : 'bg-amber-400'}`} />
+              <span className="truncate">
+                {busTelemetry?.health === 'interrupted'
+                  ? `Last Known Location — Not Live (Signal interrupted${busTelemetry.lastGpsAtMs ? ` • ${new Date(busTelemetry.lastGpsAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''})`
+                  : busTelemetry?.health === 'offline'
+                    ? 'Last Known Location — Not Live (Driver offline, syncing soon)'
+                    : busTelemetry?.health === 'gps_lost'
+                      ? 'Last Known Location — Not Live (Waiting for driver GPS)'
+                      : 'Bus offline — Live GPS starts when driver begins trip'}
+              </span>
             </div>
           </div>
         )}
@@ -338,7 +408,7 @@ export function ParentTrackingTab() {
               transition: transform 2s cubic-bezier(0.25, 1, 0.5, 1) !important;
             }
           `}</style>
-          
+
           <MapContainer
             center={defaultCenter}
             zoom={16}
@@ -433,7 +503,7 @@ export function ParentTrackingTab() {
                 >
                   <div className="w-8 h-1 rounded-full bg-gray-200 absolute" />
                   {cardCollapsed
-                    ? <ChevronUp  className="w-5 h-5 relative" />
+                    ? <ChevronUp className="w-5 h-5 relative" />
                     : <ChevronDown className="w-5 h-5 relative" />
                   }
                 </button>
@@ -444,152 +514,148 @@ export function ParentTrackingTab() {
                   transition={{ duration: 0.25, ease: 'easeInOut' }}
                   style={{ overflow: 'hidden' }}
                 >
-                <div className="px-4 pb-4">
-                {/* Bus name + Live badge */}
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 bg-brand-50 rounded-xl flex items-center justify-center text-brand-600">
-                      <Bus className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <p className="font-bold text-gray-900 text-sm leading-tight">{child.bus_number || 'Bus not assigned'}</p>
-                      <p className="text-[11px] text-gray-500">{child.route_name || 'No route'}</p>
-                    </div>
-                  </div>
-                  <span className={`px-3 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 ${
-                    isLive ? 'bg-green-50 text-green-600 border-green-200' : 'bg-gray-50 text-gray-500 border-gray-200'
-                  }`}>
-                    {isLive && <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />}
-                    {isLive ? 'LIVE' : 'OFFLINE'}
-                  </span>
-                </div>
-
-                {/* Stats Grid */}
-                <div className="grid grid-cols-2 gap-2.5 mb-3">
-                  {/* Bus speed or offline status */}
-                  <div className="bg-gray-50 rounded-2xl p-3">
-                    <p className="text-[10px] text-gray-400 font-semibold uppercase mb-0.5 flex items-center gap-1">
-                      <Navigation className="w-3 h-3" /> {isLive ? 'Bus Speed' : 'Bus Status'}
-                    </p>
-                    <p className="font-bold text-gray-900 text-sm">
-                      {isLive ? `${Math.round(liveLocation!.speed)} km/h` : 'Parked / Offline'}
-                    </p>
-                    {!isLive && (
-                      <p className="text-[10px] text-gray-400 mt-0.5">Waiting for departure</p>
-                    )}
-                  </div>
-
-                  {/* Distance from parent OR driver status card */}
-                  {distanceToBus != null ? (
-                    <div className="bg-amber-50 rounded-2xl p-3 border border-amber-100 flex flex-col justify-center">
-                      <div className="flex items-center justify-between mb-0.5">
-                        <p className="text-[10px] text-amber-600 font-semibold uppercase flex items-center gap-1">
-                          <LocateFixed className="w-3 h-3" /> Bus from Stop
-                        </p>
-                        {etaMinutes !== null && isLive && (
-                          <span className="bg-amber-100 text-amber-700 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                            ~{etaMinutes} min
-                          </span>
-                        )}
+                  <div className="px-4 pb-4">
+                    {/* Bus name + Live badge */}
+                    <div className="flex items-center justify-between mb-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 bg-brand-50 rounded-xl flex items-center justify-center text-brand-600">
+                          <Bus className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <p className="font-bold text-gray-900 text-sm leading-tight">{child.bus_number || 'Bus not assigned'}</p>
+                          <p className="text-[11px] text-gray-500">{child.route_name || 'No route'}</p>
+                        </div>
                       </div>
-                      <p className="font-bold text-amber-700 text-sm">{formatDistance(distanceToBus)}</p>
-                    </div>
-                  ) : (
-                    <div className={`rounded-2xl p-3 border ${
-                      isLive
-                        ? 'bg-green-50 border-green-100'
-                        : 'bg-gray-50 border-transparent'
-                    }`}>
-                      <p className="text-[10px] text-gray-400 font-semibold uppercase mb-0.5 flex items-center gap-1">
-                        <Info className="w-3 h-3" /> Driver
-                      </p>
-                      <p className="font-bold text-gray-900 text-sm truncate">
-                        {child.driver_name?.split(' ')[0] || '—'}
-                      </p>
-                      {/* Driver online/offline pill */}
-                      <span className={`inline-flex items-center gap-1 mt-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        isLive
-                          ? 'bg-green-100 text-green-700'
-                          : 'bg-gray-200 text-gray-500'
-                      }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${
-                          isLive ? 'bg-green-500 animate-pulse' : 'bg-gray-400'
-                        }`} />
-                        {isLive ? 'Online — On Trip' : 'Offline'}
+                      <span className={`px-3 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 ${isLive ? 'bg-green-50 text-green-600 border-green-200' : 'bg-gray-50 text-gray-500 border-gray-200'
+                        }`}>
+                        {isLive && <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />}
+                        {isLive ? 'LIVE' : 'OFFLINE'}
                       </span>
                     </div>
-                  )}
-                </div>
 
-                {/* Offline Context Card */}
-                {!isLive && (
-                  <div className="bg-[#F8F6F0] rounded-2xl p-3 mb-3 border border-[#E7DFD0] flex items-start gap-3">
-                    <div className="w-8 h-8 rounded-xl bg-amber-100 flex items-center justify-center shrink-0 mt-0.5 text-amber-600">
-                      <Clock className="w-4 h-4" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-1">
-                        <p className="text-xs font-bold text-gray-900">
-                          Trip Not In Progress
+                    {/* Stats Grid */}
+                    <div className="grid grid-cols-2 gap-2.5 mb-3">
+                      {/* Bus speed or offline status */}
+                      <div className="bg-gray-50 rounded-2xl p-3">
+                        <p className="text-[10px] text-gray-400 font-semibold uppercase mb-0.5 flex items-center gap-1">
+                          <Navigation className="w-3 h-3" /> {isLive ? 'Bus Speed' : 'Bus Status'}
                         </p>
-                        {child.last_trip_ended_at && (
-                          <span className="text-[10px] text-gray-400 font-medium whitespace-nowrap">
-                            {formatLastTripTime(child.last_trip_ended_at)}
-                          </span>
+                        <p className="font-bold text-gray-900 text-sm">
+                          {isLive ? `${Math.round(liveLocation!.speed)} km/h` : 'Parked / Offline'}
+                        </p>
+                        {!isLive && (
+                          <p className="text-[10px] text-gray-400 mt-0.5">Waiting for departure</p>
                         )}
                       </div>
-                      <p className="text-[11px] text-gray-500 mt-1 leading-relaxed">
-                        {child.last_trip_ended_at
-                          ? `Last completed journey was ${formatLastTripTime(child.last_trip_ended_at)}. Live GPS broadcasting will activate automatically once ${child.driver_name ? child.driver_name.split(' ')[0] : 'the driver'} starts the trip.`
-                          : `Live GPS broadcasting will activate automatically once ${child.driver_name ? child.driver_name.split(' ')[0] : 'the driver'} begins the trip.`}
-                      </p>
-                    </div>
-                  </div>
-                )}
 
-                {/* Registered pickup point */}
-                {child.pickup_stop_name && (
-                  <div className="flex items-center gap-2 px-3 py-2 bg-[#F8F6F0] rounded-xl mb-3 border border-[#E7DFD0]">
-                    <MapPin className="w-4 h-4 text-[#A9791C] shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-[10px] text-[#9B865D] font-semibold">ASSIGNED PICKUP STOP</p>
-                      <p className="text-xs text-[#35433B] font-semibold truncate">{child.pickup_stop_name}</p>
+                      {/* Distance from parent OR driver status card */}
+                      {distanceToBus != null ? (
+                        <div className="bg-amber-50 rounded-2xl p-3 border border-amber-100 flex flex-col justify-center">
+                          <div className="flex items-center justify-between mb-0.5">
+                            <p className="text-[10px] text-amber-600 font-semibold uppercase flex items-center gap-1">
+                              <LocateFixed className="w-3 h-3" /> Bus from Stop
+                            </p>
+                            {etaMinutes !== null && isLive && (
+                              <span className="bg-amber-100 text-amber-700 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                ~{etaMinutes} min
+                              </span>
+                            )}
+                          </div>
+                          <p className="font-bold text-amber-700 text-sm">{formatDistance(distanceToBus)}</p>
+                        </div>
+                      ) : (
+                        <div className={`rounded-2xl p-3 border ${isLive
+                          ? 'bg-green-50 border-green-100'
+                          : 'bg-gray-50 border-transparent'
+                          }`}>
+                          <p className="text-[10px] text-gray-400 font-semibold uppercase mb-0.5 flex items-center gap-1">
+                            <Info className="w-3 h-3" /> Driver
+                          </p>
+                          <p className="font-bold text-gray-900 text-sm truncate">
+                            {child.driver_name?.split(' ')[0] || '—'}
+                          </p>
+                          {/* Driver online/offline pill */}
+                          <span className={`inline-flex items-center gap-1 mt-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${isLive
+                            ? 'bg-green-100 text-green-700'
+                            : 'bg-gray-200 text-gray-500'
+                            }`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${isLive ? 'bg-green-500 animate-pulse' : 'bg-gray-400'
+                              }`} />
+                            {isLive ? 'Online — On Trip' : 'Offline'}
+                          </span>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
 
-                {/* Live Route Progress */}
-                {liveLocation?.route_progress && (
-                  <div className="flex items-center gap-3 px-3 py-2.5 bg-[#F8F6F0] rounded-xl mb-3 border border-[#E7DFD0]">
-                    <div className="w-8 h-8 bg-[#E9EFE6] rounded-lg flex items-center justify-center shrink-0">
-                      <MapPin className="w-4 h-4 text-[#35433B]" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[10px] text-[#817A6D] font-bold uppercase tracking-wider">Next Stop</p>
-                      <p className="text-xs text-[#35433B] font-bold truncate">{liveLocation.route_progress.next_stop_name}</p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-xs font-bold text-[#35433B]">{liveLocation.route_progress.distance_to_next_km} km</p>
-                      <p className="text-[10px] text-[#817A6D]">{liveLocation.route_progress.stops_remaining} remaining</p>
-                    </div>
-                  </div>
-                )}
+                    {/* Offline Context Card */}
+                    {!isLive && (
+                      <div className="bg-[#F8F6F0] rounded-2xl p-3 mb-3 border border-[#E7DFD0] flex items-start gap-3">
+                        <div className="w-8 h-8 rounded-xl bg-amber-100 flex items-center justify-center shrink-0 mt-0.5 text-amber-600">
+                          <Clock className="w-4 h-4" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="text-xs font-bold text-gray-900">
+                              Trip Not In Progress
+                            </p>
+                            {child.last_trip_ended_at && (
+                              <span className="text-[10px] text-gray-400 font-medium whitespace-nowrap">
+                                {formatLastTripTime(child.last_trip_ended_at)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-gray-500 mt-1 leading-relaxed">
+                            {child.last_trip_ended_at
+                              ? `Last completed journey was ${formatLastTripTime(child.last_trip_ended_at)}. Live GPS broadcasting will activate automatically once ${child.driver_name ? child.driver_name.split(' ')[0] : 'the driver'} starts the trip.`
+                              : `Live GPS broadcasting will activate automatically once ${child.driver_name ? child.driver_name.split(' ')[0] : 'the driver'} begins the trip.`}
+                          </p>
+                        </div>
+                      </div>
+                    )}
 
-                {/* Call Driver */}
-                {child.driver_phone ? (
-                  <a
-                    href={`tel:${child.driver_phone}`}
-                    className="w-full py-3.5 rounded-2xl bg-[#35433B] text-white font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-transform"
-                  >
-                    <Phone className="w-4 h-4" />
-                    Call Driver — {child.driver_name?.split(' ')[0]}
-                  </a>
-                ) : (
-                  <div className="w-full py-3 rounded-2xl bg-gray-100 text-gray-400 text-sm flex items-center justify-center gap-2">
-                    <Phone className="w-4 h-4" /> No driver phone
+                    {/* Registered pickup point */}
+                    {child.pickup_stop_name && (
+                      <div className="flex items-center gap-2 px-3 py-2 bg-[#F8F6F0] rounded-xl mb-3 border border-[#E7DFD0]">
+                        <MapPin className="w-4 h-4 text-[#A9791C] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[10px] text-[#9B865D] font-semibold">ASSIGNED PICKUP STOP</p>
+                          <p className="text-xs text-[#35433B] font-semibold truncate">{child.pickup_stop_name}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Live Route Progress */}
+                    {liveLocation?.route_progress && (
+                      <div className="flex items-center gap-3 px-3 py-2.5 bg-[#F8F6F0] rounded-xl mb-3 border border-[#E7DFD0]">
+                        <div className="w-8 h-8 bg-[#E9EFE6] rounded-lg flex items-center justify-center shrink-0">
+                          <MapPin className="w-4 h-4 text-[#35433B]" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[10px] text-[#817A6D] font-bold uppercase tracking-wider">Next Stop</p>
+                          <p className="text-xs text-[#35433B] font-bold truncate">{liveLocation.route_progress.next_stop_name}</p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-xs font-bold text-[#35433B]">{liveLocation.route_progress.distance_to_next_km} km</p>
+                          <p className="text-[10px] text-[#817A6D]">{liveLocation.route_progress.stops_remaining} remaining</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Call Driver */}
+                    {child.driver_phone ? (
+                      <a
+                        href={`tel:${child.driver_phone}`}
+                        className="w-full py-3.5 rounded-2xl bg-[#35433B] text-white font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-transform"
+                      >
+                        <Phone className="w-4 h-4" />
+                        Call Driver — {child.driver_name?.split(' ')[0]}
+                      </a>
+                    ) : (
+                      <div className="w-full py-3 rounded-2xl bg-gray-100 text-gray-400 text-sm flex items-center justify-center gap-2">
+                        <Phone className="w-4 h-4" /> No driver phone
+                      </div>
+                    )}
                   </div>
-                )}
-                </div>
                 </motion.div>
               </motion.div>
             )}

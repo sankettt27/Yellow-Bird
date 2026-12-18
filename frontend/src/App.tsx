@@ -176,7 +176,7 @@ function SmartRedirect() {
   const { isAuthenticated, user } = useAuthStore();
 
   if (isAuthenticated && user) {
-    const path = user.role === ROLES.DRIVER
+    const path = (user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR)
       ? '/driver'
       : user.role === ROLES.PARENT
         ? '/parent'

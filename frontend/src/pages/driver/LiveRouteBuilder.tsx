@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MapPin, X, Navigation, CheckCircle2, Loader2, Info } from 'lucide-react';
 import { useRouteBuilderStore } from '@/stores/routeBuilderStore';
-import { useTripStore } from '@/stores/tripStore';
-import api from '@/lib/api';
+import { Geolocation } from '@capacitor/geolocation';
+import { reverseGeocodeNominatim } from '@/lib/firebaseMobile';
 import toast from 'react-hot-toast';
 
-export function LiveRouteBuilder() {
+export function LiveRouteBuilder({ uid, busId }: { uid: string; busId: string }) {
   const {
     isLiveBuilderOpen,
     closeLiveBuilder,
@@ -17,7 +17,7 @@ export function LiveRouteBuilder() {
     isSubmitting
   } = useRouteBuilderStore();
 
-  const { gpsData, currentTrip } = useTripStore();
+  const { name, setName, editStop, moveStop, scope } = useRouteBuilderStore();
 
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [showNamePrompt, setShowNamePrompt] = useState(false);
@@ -25,30 +25,22 @@ export function LiveRouteBuilder() {
   const [pendingLocation, setPendingLocation] = useState<{lat: number, lng: number} | null>(null);
 
   const handleDropStop = async () => {
-    if (!gpsData) {
-      toast.error("Waiting for GPS signal...");
-      return;
-    }
-
     setIsGeocoding(true);
     try {
-      // Reverse geocode to get nearest landmark
-      const res = await api.get(`/driver-routes/geocode?lat=${gpsData.lat}&lng=${gpsData.lng}`);
-      const data = res.data;
-      
+      const fix = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+      const { latitude: lat, longitude: lng } = fix.coords;
+      const data = await reverseGeocodeNominatim(lat, lng);
+
       let suggestedName = "New Stop";
       if (data.landmark) suggestedName = `Near ${data.landmark}`;
       else if (data.name) suggestedName = data.name;
       else if (data.locality) suggestedName = data.locality;
 
       setStopName(suggestedName);
-      setPendingLocation({ lat: gpsData.lat, lng: gpsData.lng });
+      setPendingLocation({ lat, lng });
       setShowNamePrompt(true);
     } catch (err) {
-      // Fallback
-      setStopName("New Pickup Stop");
-      setPendingLocation({ lat: gpsData.lat, lng: gpsData.lng });
-      setShowNamePrompt(true);
+      toast.error('Could not get a GPS fix. Check precise location permission and try again.');
     } finally {
       setIsGeocoding(false);
     }
@@ -61,7 +53,7 @@ export function LiveRouteBuilder() {
     setPendingLocation(null);
   };
 
-  if (!isLiveBuilderOpen) return null;
+  if (!isLiveBuilderOpen || scope !== uid + ':' + busId) return null;
 
   return (
     <motion.div
@@ -76,7 +68,7 @@ export function LiveRouteBuilder() {
           <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
             <MapPin className="w-5 h-5 text-brand-500" /> Live Route Builder
           </h2>
-          <p className="text-xs text-gray-500 mt-0.5">Drop stops as you drive</p>
+          <p className="text-xs text-gray-500 mt-0.5">Capture each stop when the bus is parked</p>
         </div>
         <button onClick={closeLiveBuilder} className="p-2 text-gray-400 hover:text-gray-900 dark:hover:text-white rounded-xl bg-gray-100 dark:bg-gray-800 transition-colors">
           <X className="w-5 h-5" />
@@ -86,13 +78,15 @@ export function LiveRouteBuilder() {
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-4 space-y-6">
         
-        {/* Big Action Button */}
+        <label className="block font-semibold">Route name
+          <input className="mt-1 w-full rounded-xl border p-3" value={name} maxLength={255} onChange={e => setName(e.target.value)} />
+        </label>
         <div className="flex justify-center py-6">
           <button
             onClick={handleDropStop}
-            disabled={isGeocoding || !gpsData}
+            disabled={isGeocoding || isSubmitting}
             className={`relative group w-48 h-48 rounded-full flex flex-col items-center justify-center gap-3 transition-all duration-300 ${
-              !gpsData 
+              isGeocoding
                 ? 'bg-gray-200 dark:bg-gray-800 text-gray-400'
                 : 'bg-gradient-to-br from-brand-400 to-brand-600 text-white shadow-xl shadow-brand-500/30 active:scale-95'
             }`}
@@ -103,13 +97,13 @@ export function LiveRouteBuilder() {
               <>
                 <MapPin className="w-12 h-12 drop-shadow-md" />
                 <span className="font-bold text-lg leading-tight text-center px-4">
-                  {gpsData ? "Drop Stop Here" : "Waiting for GPS..."}
+                  Drop Stop Here
                 </span>
               </>
             )}
             
             {/* Pulsing ring */}
-            {gpsData && !isGeocoding && (
+            {!isGeocoding && (
               <div className="absolute inset-0 rounded-full border-4 border-brand-400 animate-ping opacity-20" />
             )}
           </button>
@@ -140,7 +134,9 @@ export function LiveRouteBuilder() {
                     {index + 1}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="font-bold text-gray-900 dark:text-white truncate">{stop.name}</p>
+                    <input aria-label={`Stop ${index + 1} name`} className="w-full font-bold" maxLength={255} value={stop.name} onChange={e => editStop(stop.id, e.target.value)} />
+                    <button disabled={index === 0} onClick={() => moveStop(index,-1)}>Move up</button>
+                    <button className="ml-3" disabled={index === liveStops.length-1} onClick={() => moveStop(index,1)}>Move down</button>
                     <p className="text-xs text-gray-500 font-mono mt-0.5">{stop.lat.toFixed(5)}, {stop.lng.toFixed(5)}</p>
                   </div>
                   <button 
@@ -161,9 +157,9 @@ export function LiveRouteBuilder() {
         <div className="p-4 bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800 pb-safe">
           <button
             onClick={() => {
-              if (currentTrip) submitLiveRoute(currentTrip.id);
+              void submitLiveRoute(uid, busId);
             }}
-            disabled={isSubmitting}
+            disabled={isSubmitting || !name.trim() || liveStops.some(s => !s.name.trim())}
             className="w-full py-4 rounded-2xl bg-gray-900 dark:bg-white text-white dark:text-gray-900 font-bold text-[15px] flex items-center justify-center gap-2 active:scale-95 transition-transform"
           >
             {isSubmitting ? (

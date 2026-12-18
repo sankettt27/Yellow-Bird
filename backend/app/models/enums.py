@@ -8,6 +8,7 @@ import enum
 class UserRole(str, enum.Enum):
     SUPER_ADMIN = "super_admin"
     SCHOOL_ADMIN = "school_admin"
+    BUS_COORDINATOR = "bus_coordinator"
     DRIVER = "driver"
     PARENT = "parent"
 

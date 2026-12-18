@@ -7,6 +7,7 @@ export const APP_NAME = 'Smart School Transport';
 export const ROLES = {
   SUPER_ADMIN: 'super_admin',
   SCHOOL_ADMIN: 'school_admin',
+  BUS_COORDINATOR: 'bus_coordinator',
   DRIVER: 'driver',
   PARENT: 'parent',
 } as const;
@@ -16,6 +17,7 @@ export type UserRole = (typeof ROLES)[keyof typeof ROLES];
 export const ROLE_LABELS: Record<UserRole, string> = {
   super_admin: 'Super Admin',
   school_admin: 'School Admin',
+  bus_coordinator: 'Bus Coordinator',
   driver: 'Driver',
   parent: 'Parent',
 };

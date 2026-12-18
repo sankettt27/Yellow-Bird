@@ -12,7 +12,8 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.core.database import create_tables
-from app.api.routes import auth, schools, buses, dashboard, tracking, users, drivers, students, routes, parents, driver_routes, notifications, reports, settings as admin_settings
+from app.core.firebase_sync import register_firebase_sync_hooks, schedule_firebase_sync
+from app.api.routes import route_reviews, auth, schools, buses, dashboard, tracking, users, drivers, students, routes, parents, driver_routes, notifications, reports, settings as admin_settings
 
 settings = get_settings()
 
@@ -34,6 +35,9 @@ async def lifespan(app: FastAPI):
     # Seed demo data on first run
     from app.seed import seed_demo_data
     await seed_demo_data()
+
+    register_firebase_sync_hooks()
+    schedule_firebase_sync()
 
     yield
     logger.info("🛑 Shutting down YellowBird API")
@@ -76,6 +80,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 # Mount API Routes
+app.include_router(route_reviews.router, prefix=settings.API_PREFIX)
 app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(schools.router, prefix=settings.API_PREFIX)
 app.include_router(buses.router, prefix=settings.API_PREFIX)

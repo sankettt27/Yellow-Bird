@@ -7,13 +7,19 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
-  ArrowLeft, Moon, Sun, Map, Bell, BellOff, MapPin, Bus,
+  ArrowLeft, Moon, Sun, Map, MapPin, Bus,
   Smartphone, Info, LogOut, User, Mail, Phone, School, Edit3, Save, Check, Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '@/stores/authStore';
 import { useSettingsStore, type MapStyle } from '@/stores/settingsStore';
 import api from '@/lib/api';
+import {
+  fetchFirebaseSchools,
+  fetchParentView,
+  firebaseUpdateProfile,
+  isMobileRuntime,
+} from '@/lib/firebaseMobile';
 
 interface PublicSchool {
   id: string;
@@ -32,9 +38,8 @@ function Toggle({ on, onToggle }: { on: boolean; onToggle: (v: boolean) => void 
   return (
     <button
       onClick={() => onToggle(!on)}
-      className={`relative w-12 h-7 rounded-full transition-colors duration-200 ${
-        on ? 'bg-brand-500' : 'bg-gray-300 dark:bg-gray-600'
-      }`}
+      className={`relative w-12 h-7 rounded-full transition-colors duration-200 ${on ? 'bg-brand-500' : 'bg-gray-300 dark:bg-gray-600'
+        }`}
     >
       <motion.div
         layout
@@ -116,17 +121,24 @@ export function ParentSettingsPage() {
   const { data: schools = [] } = useQuery<PublicSchool[]>({
     queryKey: ['public-schools'],
     queryFn: async () => {
+      if (isMobileRuntime()) {
+        return fetchFirebaseSchools();
+      }
       const res = await api.get('/schools/public');
       return res.data;
     },
   });
 
   const { data: busInfo } = useQuery({
-    queryKey: ['parent-bus-info'],
+    queryKey: ['parent-bus-info', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        return fetchParentView(user.id);
+      }
       const res = await api.get('/parents/me/bus-info');
       return res.data;
     },
+    enabled: !!user?.id,
   });
 
   const childCount = busInfo?.children?.length ?? 0;
@@ -139,12 +151,17 @@ export function ParentSettingsPage() {
         full_name: fullName,
         phone: phone || null,
       };
-      const res = await api.patch('/auth/me', payload);
-      updateUser(res.data);
+      if (isMobileRuntime() && user?.id) {
+        await firebaseUpdateProfile(user.id, payload);
+        updateUser(payload);
+      } else {
+        const res = await api.patch('/auth/me', payload);
+        updateUser(res.data);
+      }
       toast.success('Profile updated successfully!');
       setIsEditing(false);
     } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Failed to update profile';
+      const msg = err.response?.data?.detail || err?.message || 'Failed to update profile';
       toast.error(msg);
     } finally {
       setIsSaving(false);
@@ -237,7 +254,7 @@ export function ParentSettingsPage() {
               <SettingRow icon={User} iconColor="text-brand-500" label={user?.full_name ?? '—'} description="Full Name" />
               <SettingRow icon={Mail} iconColor="text-[#35433B]" label={user?.email ?? '—'} description="Email" />
               <SettingRow icon={Phone} iconColor="text-green-500" label={user?.phone ?? 'Not set'} description="Phone Number" />
-              
+
               {/* Connected School Card */}
               {currentSchool ? (
                 <div className="mt-2 p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/40">
@@ -353,16 +370,14 @@ export function ParentSettingsPage() {
                 <button
                   key={opt.value}
                   onClick={() => setMapStyle(opt.value)}
-                  className={`p-3 rounded-xl border-2 text-center transition-all ${
-                    mapStyle === opt.value
-                      ? 'border-brand-500 bg-brand-50 dark:bg-brand-500/10'
-                      : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'
-                  }`}
+                  className={`p-3 rounded-xl border-2 text-center transition-all ${mapStyle === opt.value
+                    ? 'border-brand-500 bg-brand-50 dark:bg-brand-500/10'
+                    : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'
+                    }`}
                 >
                   <p className="text-lg">{opt.label.split(' ')[0]}</p>
-                  <p className={`text-[10px] font-bold mt-1 ${
-                    mapStyle === opt.value ? 'text-brand-600 dark:text-brand-400' : 'text-gray-500'
-                  }`}>{opt.label.split(' ')[1]}</p>
+                  <p className={`text-[10px] font-bold mt-1 ${mapStyle === opt.value ? 'text-brand-600 dark:text-brand-400' : 'text-gray-500'
+                    }`}>{opt.label.split(' ')[1]}</p>
                   <p className="text-[9px] text-gray-400 mt-0.5">{opt.desc}</p>
                 </button>
               ))}

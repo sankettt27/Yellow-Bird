@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Bus, Eye, EyeOff, AlertCircle, ArrowRight, MapPin, Bell, Users, Shield, Smartphone } from 'lucide-react';
+import { Eye, EyeOff, AlertCircle, ArrowRight, MapPin, Bell, Users, Shield, Smartphone } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -44,7 +44,7 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
   useEffect(() => {
     if (isAuthenticated && user) {
       if (appMode === 'mobile') {
-        if (user.role === ROLES.DRIVER) {
+        if ((user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR)) {
           navigate('/driver', { replace: true });
         } else if (user.role === ROLES.PARENT) {
           navigate('/parent', { replace: true });
@@ -60,7 +60,7 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
           logout();
         }
       } else {
-        const redirectPath = user.role === ROLES.DRIVER
+        const redirectPath = (user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR)
           ? '/driver'
           : user.role === ROLES.PARENT
             ? '/parent'
@@ -127,8 +127,8 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
           >
             {/* Logo */}
             <div className="flex items-center gap-3 mb-10">
-              <div className="w-14 h-14 rounded-2xl bg-white/55 backdrop-blur-xl flex items-center justify-center shadow-lg border border-white/60">
-                <Bus className="w-8 h-8" />
+              <div className="w-14 h-14 rounded-2xl bg-[#FFF9ED] flex items-center justify-center shadow-lg border border-white/60 overflow-hidden p-1.5">
+                <img src="/bus-icon-192.png" alt="YellowBird" className="w-full h-full object-contain" />
               </div>
               <div>
                 <span className="text-2xl font-bold tracking-tight">YellowBird</span>
@@ -194,8 +194,8 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
           >
             {/* Logo row */}
             <div className="flex items-center gap-3 mb-4">
-              <div className="w-11 h-11 rounded-xl bg-white/20 backdrop-blur-xl flex items-center justify-center shadow-lg border border-white/30">
-                <Bus className="w-6 h-6" />
+              <div className="w-11 h-11 rounded-xl bg-[#FFF9ED] flex items-center justify-center shadow-lg border border-white/50 overflow-hidden p-1">
+                <img src="/bus-icon-192.png" alt="YellowBird" className="w-full h-full object-contain" />
               </div>
               <div>
                 <span className="text-xl font-bold tracking-tight">YellowBird</span>

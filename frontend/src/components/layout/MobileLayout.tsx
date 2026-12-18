@@ -2,12 +2,16 @@
  * YellowBird mobile shell — shared parent/driver navigation.
  * Authentication and role assignment remain owned by the existing backend.
  */
+import { useEffect } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
   BusFront, MapPinned, UsersRound, UserRound, Bell, House,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
+import { initNativePushNotifications } from '@/lib/pushNotifications';
+import { isMobileRuntime, subscribeParentNotifications } from '@/lib/firebaseMobile';
 import { ROLES } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 
@@ -31,10 +35,51 @@ const parentTabs: TabItem[] = [
 ];
 
 export function MobileLayout() {
-  const { user } = useAuthStore();
+  const { user, syncFirebaseSession } = useAuthStore();
   const location = useLocation();
   const navigate = useNavigate();
-  const isDriver = user?.role === ROLES.DRIVER;
+  const queryClient = useQueryClient();
+  const isDriver = user?.role === ROLES.DRIVER || user?.role === ROLES.BUS_COORDINATOR;
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    let unsubNotifs: (() => void) | null = null;
+
+    const bootstrapFirebase = async () => {
+      await syncFirebaseSession();
+      if (cancelled) return;
+      await initNativePushNotifications(
+        user.id,
+        (path) => navigate(path),
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['parent-bus-info'] });
+          void queryClient.invalidateQueries({ queryKey: ['parent-notifications'] });
+          void queryClient.invalidateQueries({ queryKey: ['notification-unread-count'] });
+        }
+      );
+
+      if (isMobileRuntime() && user.role === ROLES.PARENT && !cancelled) {
+        unsubNotifs = subscribeParentNotifications(user.id, (items) => {
+          queryClient.setQueryData(['parent-notifications', 'all'], items);
+          queryClient.setQueryData(
+            ['parent-notifications', 'unread'],
+            items.filter((n) => !n.is_read)
+          );
+          queryClient.setQueryData(
+            ['notification-unread-count'],
+            items.filter((n) => !n.is_read).length
+          );
+        });
+      }
+    };
+
+    void bootstrapFirebase();
+    return () => {
+      cancelled = true;
+      unsubNotifs?.();
+    };
+  }, [user?.id, user?.role, navigate, queryClient, syncFirebaseSession]);
   const tabs = isDriver ? driverTabs : parentTabs;
   const settingsPath = isDriver ? '/driver/profile' : '/parent/settings';
   const firstName = user?.full_name?.trim().split(/\s+/)[0] || 'there';
@@ -45,8 +90,8 @@ export function MobileLayout() {
       <header className="yb-topbar sticky top-0 z-40">
         <div className="mx-auto flex h-[68px] max-w-3xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="yb-brand-mark" aria-hidden="true">
-              <BusFront className="h-5 w-5" strokeWidth={2.2} />
+            <div className="yb-brand-mark bg-[#FFF9ED]" aria-hidden="true">
+              <img src="/bus-icon-192.png" alt="YellowBird" className="h-7 w-7 object-contain" />
             </div>
             <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#88764f]">

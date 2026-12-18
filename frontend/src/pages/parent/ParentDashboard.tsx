@@ -13,10 +13,14 @@ import {
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
 import { WebSocketManager } from '@/lib/socket';
+import { subscribeBusFromFirebase } from '@/lib/firebaseLive';
+import { fetchParentView, isMobileRuntime, subscribeParentView } from '@/lib/firebaseMobile';
+import { useAuthStore } from '@/stores/authStore';
 import { VideoSplashScreen } from '@/components/ui/VideoSplashScreen';
 import { NotificationPermBanner } from '@/components/ui/NotificationPermBanner';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { ParentTripPanel } from './ParentTripPanel';
 
 interface ChildBusInfo {
   student_id: string;
@@ -52,18 +56,31 @@ interface ParentBusInfoResponse {
 
 export function ParentDashboard() {
   const queryClient = useQueryClient();
+  const { user } = useAuthStore();
   const socketsRef = useRef<Record<string, WebSocketManager>>({});
+  const firebaseUnsubsRef = useRef<Record<string, () => void>>({});
   const [showSplash, setShowSplash] = useState(true);
   const notificationPrefs = useSettingsStore((state) => state.notificationPrefs);
 
   const { data, isLoading, error, refetch, isFetching } = useQuery<ParentBusInfoResponse>({
-    queryKey: ['parent-bus-info'],
+    queryKey: ['parent-bus-info', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        return fetchParentView(user.id);
+      }
       const res = await api.get('/parents/me/bus-info');
       return res.data;
     },
-    refetchInterval: 10_000, // Auto-refresh every 10s for live GPS
+    enabled: !!user?.id,
+    refetchInterval: isMobileRuntime() ? false : 10_000,
   });
+
+  useEffect(() => {
+    if (!isMobileRuntime() || !user?.id) return;
+    return subscribeParentView(user.id, (nextData) => {
+      queryClient.setQueryData(['parent-bus-info', user.id], nextData);
+    });
+  }, [user?.id, queryClient]);
 
   const children = data?.children ?? [];
   const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
@@ -160,18 +177,48 @@ export function ParentDashboard() {
 
     const currentBusIds = new Set(children.map(c => c.bus_id).filter(Boolean) as string[]);
     const existingSockets = socketsRef.current;
+    const existingFirebase = firebaseUnsubsRef.current;
 
-    // Disconnect old sockets that are no longer relevant
+    // Disconnect old sockets and Firebase listeners that are no longer relevant
     Object.keys(existingSockets).forEach(busId => {
       if (!currentBusIds.has(busId)) {
         existingSockets[busId].disconnect();
         delete existingSockets[busId];
       }
     });
+    Object.keys(existingFirebase).forEach(busId => {
+      if (!currentBusIds.has(busId)) {
+        existingFirebase[busId]();
+        delete existingFirebase[busId];
+      }
+    });
 
-    // Connect new sockets
+    // Connect new sockets + Firebase real-time listeners
     currentBusIds.forEach(busId => {
-      if (!existingSockets[busId]) {
+      if (!existingFirebase[busId]) {
+        existingFirebase[busId] = subscribeBusFromFirebase(busId, {
+          onLocation: (loc) => {
+            checkBusNearby(loc.latitude, loc.longitude, loc.bus_id || busId);
+          },
+          onTripEvent: (eventType, payload) => {
+            if (eventType === 'TRIP_STARTED') {
+              const message = payload.message || 'Bus trip started!';
+              toast.success(message, { duration: 6000 });
+              nearbyAlertedRef.current.clear();
+            } else if (eventType === 'TRIP_ENDED') {
+              const message = payload.message || 'Bus trip completed.';
+              toast.success(message, { duration: 6000 });
+              if (notificationPrefs.tripCompleted) fireNativeNotification('Bus trip completed', message);
+              nearbyAlertedRef.current.clear();
+            }
+            queryClient.invalidateQueries({ queryKey: ['parent-bus-info'] });
+            queryClient.invalidateQueries({ queryKey: ['parent-notifications'] });
+            queryClient.invalidateQueries({ queryKey: ['notification-unread-count'] });
+          },
+        });
+      }
+
+      if (!isMobileRuntime() && !existingSockets[busId]) {
         const socket = new WebSocketManager();
         socket.connectSubscriber(busId);
         
@@ -212,6 +259,7 @@ export function ParentDashboard() {
   useEffect(() => {
     return () => {
       Object.values(socketsRef.current).forEach(socket => socket.disconnect());
+      Object.values(firebaseUnsubsRef.current).forEach(unsub => unsub());
     };
   }, []);
 
@@ -283,6 +331,8 @@ export function ParentDashboard() {
 }
 
 function ChildCard({ child, index }: { child: ChildBusInfo; index: number }) {
+  const parent = useAuthStore(state => state.user);
+  const [showTrip, setShowTrip] = useState(false);
   const tripActive = child.bus_status?.toLowerCase() === 'on_trip' || child.bus_status?.toLowerCase() === 'on trip';
   const busStatusColors: Record<string, string> = {
     active: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
@@ -360,8 +410,15 @@ function ChildCard({ child, index }: { child: ChildBusInfo; index: number }) {
           </p>
         </div>
 
-        {/* Live GPS / Trip Status Indicator */}
-        <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-gray-50 dark:bg-gray-700/30 border border-gray-200 dark:border-gray-600">
+        {isMobileRuntime() && parent?.role === 'parent' ? <>
+          <button type="button" aria-expanded={showTrip} onClick={() => setShowTrip(!showTrip)}
+            className="w-full rounded-xl bg-brand-500 py-3 text-sm font-semibold text-white">
+            {showTrip ? 'Hide trip' : 'View Trip'}
+          </button>
+          {showTrip && (child.bus_id
+            ? <ParentTripPanel key={parent.id + ':' + child.bus_id} parentId={parent.id} busId={child.bus_id} studentId={child.student_id} />
+            : <p className="text-sm">No bus assigned to {child.student_name} yet.</p>)}
+        </> : <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-gray-50 dark:bg-gray-700/30 border border-gray-200 dark:border-gray-600">
           <Clock className="w-4 h-4 text-amber-500 shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
@@ -375,7 +432,7 @@ function ChildCard({ child, index }: { child: ChildBusInfo; index: number }) {
                   : 'Waiting for driver to begin journey'}
             </p>
           </div>
-        </div>
+        </div>}
       </div>
     </motion.div>
   );

@@ -1,0 +1,33 @@
+// Add these match blocks inside the existing Firestore documents scope.
+// coordinator_views/{uid}: read-only SQL mirror of this operator's workspace.
+// submissions/{id}: immutable bus_id, route name, ordered GPS stops, server time.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /coordinator_views/{uid} {
+      function isCoordinator() {
+        return request.auth != null && request.auth.uid == uid
+          && request.auth.token.role == 'bus_coordinator';
+      }
+      allow get: if isCoordinator() && resource.data.is_active == true;
+
+      match /submissions/{id} {
+        function assignedBus() {
+          let view = get(/databases/$(database)/documents/coordinator_views/$(uid)).data;
+          return view.is_active == true && view.bus.school_id == request.auth.token.school_id
+            && view.bus.id == request.resource.data.bus_id;
+        }
+        function validSubmission(d) {
+          return id.matches('[0-9a-f]{32}') && d.keys().hasOnly(['bus_id','name','stops','submitted_at'])
+            && d.bus_id is string && d.bus_id.size() <= 36
+            && d.name is string && d.name.size() > 0 && d.name.size() <= 255
+            && d.stops is list && d.stops.size() > 0 && d.stops.size() <= 1000
+            && d.submitted_at == request.time;
+        }
+        // The transaction checks its own submission ID on retries.
+        allow get: if isCoordinator() && get(/databases/$(database)/documents/coordinator_views/$(uid)).data.is_active == true;
+        allow create: if isCoordinator() && assignedBus() && validSubmission(request.resource.data);
+      }
+    }
+  }
+}

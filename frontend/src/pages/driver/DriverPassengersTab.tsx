@@ -8,24 +8,33 @@ import {
   Users, GraduationCap, MapPin, Phone, AlertTriangle,
 } from 'lucide-react';
 import api from '@/lib/api';
+import { fetchDriverView, isMobileRuntime } from '@/lib/firebaseMobile';
 import type { Driver } from '@/types';
 import { useAuthStore } from '@/stores/authStore';
 
 export function DriverPassengersTab() {
   const { user } = useAuthStore();
 
-  const { data: driver } = useQuery<Driver>({
-    queryKey: ['driver-me'],
+  const { data: driver } = useQuery<Driver | null>({
+    queryKey: ['driver-me', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        const view = await fetchDriverView(user.id, user.role);
+        return view?.driver ?? null;
+      }
       const res = await api.get('/drivers/me');
       return res.data;
     },
-    enabled: user?.role === 'driver',
+    enabled: user?.role === 'driver' || user?.role === 'bus_coordinator',
   });
 
   const { data: connections, isLoading } = useQuery({
-    queryKey: ['driver-me-connections'],
+    queryKey: ['driver-me-connections', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        const view = await fetchDriverView(user.id, user.role);
+        return view?.connections ?? null;
+      }
       const res = await api.get('/drivers/me/connections');
       return res.data;
     },

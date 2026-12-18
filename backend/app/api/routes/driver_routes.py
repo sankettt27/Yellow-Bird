@@ -120,7 +120,12 @@ async def _get_driver_context(db: AsyncSession, current_user: User):
 
 # ─── Pickup Points ───────────────────────────────────────────────
 
-@router.post("/pickup-points", response_model=PickupPointResponse, status_code=status.HTTP_201_CREATED)
+async def require_review_workflow():
+    """Legacy driver clients cannot publish or edit permanent routes."""
+    raise HTTPException(403, "Use the coordinator route review workflow")
+
+
+@router.post("/pickup-points", dependencies=[Depends(require_review_workflow)], response_model=PickupPointResponse, status_code=status.HTTP_201_CREATED)
 async def create_pickup_point(
     data: PickupPointCreate,
     db: AsyncSession = Depends(get_db),
@@ -173,7 +178,7 @@ async def list_pickup_points(
     return [PickupPointResponse.model_validate(s) for s in stops]
 
 
-@router.patch("/pickup-points/{stop_id}", response_model=PickupPointResponse)
+@router.patch("/pickup-points/{stop_id}", dependencies=[Depends(require_review_workflow)], response_model=PickupPointResponse)
 async def update_pickup_point(
     stop_id: str,
     data: PickupPointCreate,
@@ -208,7 +213,7 @@ async def update_pickup_point(
     return PickupPointResponse.model_validate(stop)
 
 
-@router.delete("/pickup-points/{stop_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/pickup-points/{stop_id}", dependencies=[Depends(require_review_workflow)], status_code=status.HTTP_204_NO_CONTENT)
 async def delete_pickup_point(
     stop_id: str,
     db: AsyncSession = Depends(get_db),
@@ -228,7 +233,7 @@ async def delete_pickup_point(
 
 # ─── Route Draft Creation ────────────────────────────────────────
 
-@router.post("/draft", status_code=status.HTTP_201_CREATED)
+@router.post("/draft", dependencies=[Depends(require_review_workflow)], status_code=status.HTTP_201_CREATED)
 async def create_draft_route(
     data: DraftRouteCreate,
     db: AsyncSession = Depends(get_db),
@@ -258,7 +263,7 @@ async def create_draft_route(
 
 # ─── Route Stop Management ──────────────────────────────────────
 
-@router.post("/{route_id}/stops")
+@router.post("/{route_id}/stops", dependencies=[Depends(require_review_workflow)])
 async def add_stop_to_route(
     route_id: str,
     data: StopAddRequest,
@@ -297,7 +302,7 @@ async def add_stop_to_route(
     return {"message": "Stop added", "route_stop_id": route_stop.id}
 
 
-@router.delete("/{route_id}/stops/{stop_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{route_id}/stops/{stop_id}", dependencies=[Depends(require_review_workflow)], status_code=status.HTTP_204_NO_CONTENT)
 async def remove_stop_from_route(
     route_id: str,
     stop_id: str,
@@ -328,7 +333,7 @@ async def remove_stop_from_route(
     await db.flush()
 
 
-@router.patch("/{route_id}/reorder")
+@router.patch("/{route_id}/reorder", dependencies=[Depends(require_review_workflow)])
 async def reorder_stops(
     route_id: str,
     data: ReorderRequest,
@@ -389,7 +394,7 @@ async def _calculate_and_store_route(db: AsyncSession, route: Route) -> dict:
     
     # Build waypoints: stops in order + school
     waypoints = [(rs.stop.latitude, rs.stop.longitude) for rs in ordered_stops]
-    if school and school.latitude and school.longitude:
+    if school and school.latitude is not None and school.longitude is not None:
         waypoints.append((school.latitude, school.longitude))
     
     # Calculate route
@@ -480,7 +485,7 @@ async def preview_route(
 
 # ─── Route Confirmation ─────────────────────────────────────────
 
-@router.post("/{route_id}/confirm")
+@router.post("/{route_id}/confirm", dependencies=[Depends(require_review_workflow)])
 async def confirm_route(
     route_id: str,
     db: AsyncSession = Depends(get_db),
@@ -786,7 +791,7 @@ async def get_route_progress(
         total_stops=total_stops,
     )
 
-@router.post("/live-build", status_code=status.HTTP_201_CREATED)
+@router.post("/live-build", dependencies=[Depends(require_review_workflow)], status_code=status.HTTP_201_CREATED)
 async def create_live_route(
     data: LiveRouteBuildRequest,
     db: AsyncSession = Depends(get_db),

@@ -2,16 +2,72 @@
 Notifications API — fetch and manage in-app notifications for authenticated users.
 """
 
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update
+from sqlalchemy import delete, select, func, update
 
 from app.core.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.notification import Notification
+from app.models.device_token import DeviceToken
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
+
+
+class RegisterDeviceRequest(BaseModel):
+    fcm_token: str = Field(..., min_length=10, max_length=512)
+    platform: str = Field(default="android", max_length=20)
+
+
+class UnregisterDeviceRequest(BaseModel):
+    fcm_token: str = Field(..., min_length=10, max_length=512)
+
+
+@router.post("/register-device")
+async def register_device(
+    data: RegisterDeviceRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Register or update an FCM device token for push notifications."""
+    existing = await db.execute(
+        select(DeviceToken).where(DeviceToken.fcm_token == data.fcm_token)
+    )
+    record = existing.scalar_one_or_none()
+    if record:
+        record.user_id = current_user.id
+        record.platform = data.platform
+        record.updated_at = datetime.now(timezone.utc)
+    else:
+        db.add(
+            DeviceToken(
+                user_id=current_user.id,
+                fcm_token=data.fcm_token,
+                platform=data.platform,
+            )
+        )
+    await db.commit()
+    return {"registered": True}
+
+
+@router.delete("/register-device")
+async def unregister_device(
+    data: UnregisterDeviceRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Remove an FCM device token on logout."""
+    await db.execute(
+        delete(DeviceToken).where(
+            DeviceToken.fcm_token == data.fcm_token,
+            DeviceToken.user_id == current_user.id,
+        )
+    )
+    await db.commit()
+    return {"unregistered": True}
 
 
 @router.get("")

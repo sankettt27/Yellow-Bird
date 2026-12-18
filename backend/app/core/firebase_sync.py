@@ -1,0 +1,434 @@
+"""
+Firebase Mirror & Sync Service
+==============================
+Keeps Firebase Auth + Cloud Firestore synchronized with the Admin-managed PostgreSQL
+database so the Mobile APK runs 100% directly on Firebase (Spark Free plan) without
+calling Render/FastAPI at runtime, while the Admin Web/Desktop Portal continues using
+PostgreSQL as before.
+"""
+
+import asyncio
+import base64
+import json
+import logging
+import time
+from typing import Any
+
+from sqlalchemy import event, inspect, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, selectinload
+
+from app.core.database import async_session_factory
+from app.core.firebase_bridge import (
+    firebase_auth_batch_upsert,
+    firebase_auth_delete_user,
+    firestore_commit_writes,
+    is_firebase_configured,
+)
+from app.models import (
+    Bus,
+    BusStop,
+    CoordinatorAssignment,
+    Driver,
+    Parent,
+    Route,
+    RouteStop,
+    School,
+    Student,
+    Trip,
+    TripStatus,
+    User,
+)
+
+logger = logging.getLogger(__name__)
+
+_sync_task: asyncio.Task | None = None
+_sync_requested = False
+
+
+def _iso(dt: Any) -> str | None:
+    if dt is None:
+        return None
+    return dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
+
+
+def _user_to_auth_record(u: User) -> dict[str, Any] | None:
+    clean_email = (u.email or "").strip()
+    if (
+        not clean_email
+        or not u.password_hash
+        or " " in clean_email
+        or "@" not in clean_email
+        or "." not in clean_email.split("@", 1)[1]
+    ):
+        return None
+    pw_b64 = base64.b64encode(u.password_hash.encode("utf-8")).decode("ascii")
+    claims = {"role": u.role.value, "school_id": u.school_id}
+    rec: dict[str, Any] = {
+        "localId": u.id,
+        "email": clean_email,
+        "emailVerified": True,
+        "displayName": u.full_name,
+        "disabled": not bool(u.is_active),
+        "passwordHash": pw_b64,
+        "customAttributes": json.dumps(claims),
+    }
+    return rec
+
+
+async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
+    """
+    Full snapshot mirror from PostgreSQL -> Firebase Auth + Cloud Firestore.
+    Safe and idempotent; intended to run at startup and after Admin mutations.
+    """
+    if not is_firebase_configured():
+        return {"skipped": 1}
+
+    now_ms = int(time.time() * 1000)
+
+    schools = (await db.execute(select(School))).scalars().all()
+    users = (await db.execute(select(User))).scalars().all()
+    buses = (
+        await db.execute(
+            select(Bus).options(
+                selectinload(Bus.assigned_route)
+                .selectinload(Route.route_stops)
+                .selectinload(RouteStop.stop)
+            )
+        )
+    ).scalars().all()
+    drivers = (
+        await db.execute(select(Driver).options(selectinload(Driver.user)))
+    ).scalars().all()
+    parents = (
+        await db.execute(select(Parent).options(selectinload(Parent.user)))
+    ).scalars().all()
+    students = (
+        await db.execute(
+            select(Student).options(
+                selectinload(Student.pickup_stop),
+                selectinload(Student.drop_stop),
+                selectinload(Student.school),
+            )
+        )
+    ).scalars().all()
+    completed_trips = (
+        await db.execute(
+            select(Trip)
+            .where(Trip.status == TripStatus.COMPLETED)
+            .order_by(Trip.ended_at.desc().nullslast(), Trip.created_at.desc())
+        )
+    ).scalars().all()
+
+    bus_by_id = {b.id: b for b in buses}
+    driver_by_bus_id = {d.assigned_bus_id: d for d in drivers if d.assigned_bus_id}
+    parent_by_id = {p.id: p for p in parents}
+    last_trip_by_bus: dict[str, Trip] = {}
+    for t in completed_trips:
+        if t.bus_id not in last_trip_by_bus:
+            last_trip_by_bus[t.bus_id] = t
+
+    students_by_bus: dict[str, list[Student]] = {}
+    students_by_parent: dict[str, list[Student]] = {}
+    for st in students:
+        if st.assigned_bus_id:
+            students_by_bus.setdefault(st.assigned_bus_id, []).append(st)
+        if st.parent_id:
+            students_by_parent.setdefault(st.parent_id, []).append(st)
+
+    # 1. Sync Firebase Auth users (with bcrypt password hashes)
+    auth_records = [r for u in users if (r := _user_to_auth_record(u)) is not None]
+    await firebase_auth_batch_upsert(auth_records)
+
+    # 2. Build Firestore documents batch
+    upserts: list[tuple[str, str, dict[str, Any]]] = []
+
+    for s in schools:
+        upserts.append((
+            "schools",
+            s.id,
+            {
+                "id": s.id,
+                "name": s.name,
+                "address": s.address,
+                "city": s.city,
+                "state": s.state,
+                "country": s.country,
+                "phone": s.phone,
+                "email": s.email,
+                "logo_url": s.logo_url,
+                "latitude": s.latitude,
+                "longitude": s.longitude,
+                "is_active": bool(s.is_active),
+                "updated_at_ms": now_ms,
+            },
+        ))
+
+    for u in users:
+        upserts.append((
+            "users",
+            u.id,
+            {
+                "id": u.id,
+                "school_id": u.school_id,
+                "email": u.email,
+                "full_name": u.full_name,
+                "phone": u.phone,
+                "avatar_url": u.avatar_url,
+                "role": u.role.value,
+                "is_active": bool(u.is_active),
+                "updated_at_ms": now_ms,
+            },
+        ))
+
+    # Both operators share the portal; only Driver rows identify daily drivers.
+    assignments = (await db.execute(select(CoordinatorAssignment))).scalars().all()
+    users_by_id = {u.id: u for u in users}
+    operators = [(d.user, d.assigned_bus_id, d) for d in drivers if d.user]
+    operators.extend((users_by_id[a.user_id], a.bus_id, None) for a in assignments)
+    for operator, bus_id, d in operators:
+        bus = bus_by_id.get(bus_id)
+        if bus and bus.school_id != operator.school_id:
+            bus = None
+        route = bus.assigned_route if bus else None
+        route_stops_list: list[dict[str, Any]] = []
+        if route and route.route_stops:
+            for rs in sorted(route.route_stops, key=lambda x: x.sequence_order):
+                if rs.stop:
+                    route_stops_list.append({
+                        "stop_id": rs.stop.id,
+                        "name": rs.stop.name,
+                        "latitude": rs.stop.latitude,
+                        "longitude": rs.stop.longitude,
+                        "sequence_order": rs.sequence_order,
+                    })
+
+        bus_students = students_by_bus.get(bus.id, []) if bus else []
+        conn_students: list[dict[str, Any]] = []
+        parent_user_ids: set[str] = set()
+        for st in bus_students:
+            p = parent_by_id.get(st.parent_id) if st.parent_id else None
+            p_user = p.user if p else None
+            if p_user:
+                parent_user_ids.add(p_user.id)
+            conn_students.append({
+                "student_id": st.id,
+                "student_name": st.full_name,
+                "class_name": st.class_name,
+                "section": st.section,
+                "roll_number": st.roll_number,
+                "pickup_stop_name": st.pickup_stop.name if st.pickup_stop else None,
+                "drop_stop_name": st.drop_stop.name if st.drop_stop else None,
+                "parent_user_id": p_user.id if p_user else None,
+                "parent_name": p_user.full_name if p_user else None,
+                "parent_phone": p_user.phone if p_user else None,
+                "parent_email": p_user.email if p_user else None,
+            })
+
+        driver_view = {
+            "driver": {
+                "id": d.id if d else operator.id,
+                "user_id": operator.id,
+                "license_number": d.license_number if d else None,
+                "license_expiry": _iso(d.license_expiry) if d else None,
+                "assigned_bus_id": bus.id if bus else None,
+                "status": d.status.value if d else "available",
+                "emergency_contact": d.emergency_contact if d else None,
+                "user_name": operator.full_name,
+                "user_phone": operator.phone,
+                "bus_number": bus.bus_number if bus else None,
+            },
+            "bus": (
+                {
+                    "id": bus.id,
+                    "school_id": bus.school_id,
+                    "bus_number": bus.bus_number,
+                    "registration_number": bus.registration_number,
+                    "model": bus.model,
+                    "capacity": bus.capacity,
+                    "assigned_route_id": bus.assigned_route_id,
+                    "status": bus.status.value,
+                }
+                if bus
+                else None
+            ),
+            "route": (
+                {
+                    "id": route.id,
+                    "name": route.name,
+                    "stops": route_stops_list,
+                }
+                if route
+                else None
+            ),
+            "connections": {
+                "driver_name": operator.full_name,
+                "bus_number": bus.bus_number if bus else None,
+                "route_name": route.name if route else None,
+                "students": conn_students,
+            },
+            "parent_user_ids": sorted(parent_user_ids),
+            "updated_at_ms": now_ms,
+        }
+        driver_view["is_active"] = bool(operator.is_active)
+        upserts.append(("driver_views" if d else "coordinator_views", operator.id, driver_view))
+
+    # Materialized Parent views
+    for p in parents:
+        if not p.user:
+            continue
+        p_children = students_by_parent.get(p.id, [])
+        children_payload: list[dict[str, Any]] = []
+        for ch in p_children:
+            bus = bus_by_id.get(ch.assigned_bus_id) if ch.assigned_bus_id else None
+            drv = driver_by_bus_id.get(bus.id) if bus else None
+            drv_user = drv.user if drv else None
+            route = bus.assigned_route if bus else None
+            last_trip = last_trip_by_bus.get(bus.id) if bus else None
+            children_payload.append({
+                "student_id": ch.id,
+                "student_name": ch.full_name,
+                "class_name": ch.class_name,
+                "section": ch.section,
+                "roll_number": ch.roll_number,
+                "bus_id": bus.id if bus else None,
+                "bus_number": bus.bus_number if bus else None,
+                "bus_registration": bus.registration_number if bus else None,
+                "bus_status": bus.status.value if bus else None,
+                "driver_name": drv_user.full_name if drv_user else None,
+                "driver_phone": drv_user.phone if drv_user else None,
+                "driver_id": drv.id if drv else None,
+                "route_name": route.name if route else None,
+                "route_id": route.id if route else None,
+                "pickup_stop_name": ch.pickup_stop.name if ch.pickup_stop else None,
+                "pickup_stop_lat": ch.pickup_stop.latitude if ch.pickup_stop else None,
+                "pickup_stop_lng": ch.pickup_stop.longitude if ch.pickup_stop else None,
+                "drop_stop_name": ch.drop_stop.name if ch.drop_stop else None,
+                "drop_stop_lat": ch.drop_stop.latitude if ch.drop_stop else None,
+                "drop_stop_lng": ch.drop_stop.longitude if ch.drop_stop else None,
+                "bus_latitude": bus.current_latitude if bus else None,
+                "bus_longitude": bus.current_longitude if bus else None,
+                "school_lat": ch.school.latitude if ch.school else None,
+                "school_lng": ch.school.longitude if ch.school else None,
+                "last_trip_started_at": _iso(last_trip.started_at) if last_trip else None,
+                "last_trip_ended_at": _iso(last_trip.ended_at) if last_trip else None,
+            })
+
+        upserts.append((
+            "parent_views",
+            p.user_id,
+            {
+                "parent_id": p.id,
+                "parent_user_id": p.user_id,
+                "parent_name": p.user.full_name,
+                "children": children_payload,
+                "updated_at_ms": now_ms,
+            },
+        ))
+
+    await firestore_commit_writes(upserts=upserts)
+    return {
+        "auth_users": len(auth_records),
+        "firestore_docs": len(upserts),
+    }
+
+
+async def _run_sync_background() -> None:
+    global _sync_requested
+    try:
+        while _sync_requested:
+            await asyncio.sleep(0.4)
+            _sync_requested = False
+            async with async_session_factory() as session:
+                counts = await sync_all_to_firebase(session)
+                logger.info("Firebase sync completed: %s", counts)
+    except Exception as exc:
+        logger.warning("Background Firebase sync error: %s", exc)
+
+
+def schedule_firebase_sync() -> None:
+    """Schedule a debounced non-blocking PostgreSQL -> Firebase mirror sync."""
+    if not is_firebase_configured():
+        return
+    global _sync_task, _sync_requested
+    _sync_requested = True
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _sync_task is None or _sync_task.done():
+        _sync_task = loop.create_task(_run_sync_background())
+
+
+_SYNC_MODELS = (CoordinatorAssignment, School, User, Driver, Parent, Bus, Route, RouteStop, BusStop, Student)
+_IGNORED_USER_ATTRS = {"last_login", "session_token", "updated_at"}
+_hooks_registered = False
+
+
+def _is_meaningful_user_change(user_obj: User) -> bool:
+    state = inspect(user_obj)
+    for attr in state.attrs:
+        if attr.key in _IGNORED_USER_ATTRS:
+            continue
+        if attr.history.has_changes():
+            return True
+    return False
+
+
+async def _delete_firebase_users(user_ids: list[str]) -> None:
+    deletes: list[tuple[str, str]] = []
+    for uid in user_ids:
+        await firebase_auth_delete_user(uid)
+        deletes.extend([("users", uid), ("driver_views", uid), ("coordinator_views", uid), ("parent_views", uid)])
+    if deletes:
+        await firestore_commit_writes(deletes=deletes)
+
+
+def register_firebase_sync_hooks() -> None:
+    """Register automatic SQLAlchemy session hooks so Admin changes mirror to Firebase."""
+    global _hooks_registered
+    if _hooks_registered:
+        return
+    _hooks_registered = True
+
+    @event.listens_for(Session, "before_flush")
+    def _mark_sync_needed(session: Session, flush_context, instances) -> None:
+        if not is_firebase_configured():
+            return
+
+        needs_sync = any(isinstance(obj, _SYNC_MODELS) for obj in session.new)
+        deleted_users: list[str] = []
+
+        for obj in session.deleted:
+            if isinstance(obj, _SYNC_MODELS):
+                needs_sync = True
+            if isinstance(obj, User):
+                deleted_users.append(obj.id)
+
+        if not needs_sync:
+            for obj in session.dirty:
+                if isinstance(obj, User):
+                    if _is_meaningful_user_change(obj):
+                        needs_sync = True
+                        break
+                elif isinstance(obj, _SYNC_MODELS):
+                    needs_sync = True
+                    break
+
+        if needs_sync:
+            session.info["needs_firebase_sync"] = True
+        if deleted_users:
+            session.info.setdefault("deleted_firebase_users", []).extend(deleted_users)
+
+    @event.listens_for(Session, "after_commit")
+    def _trigger_sync_after_commit(session: Session) -> None:
+        needs_sync = session.info.pop("needs_firebase_sync", False)
+        deleted_users = session.info.pop("deleted_firebase_users", [])
+        if deleted_users and is_firebase_configured():
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(_delete_firebase_users(deleted_users))
+            except RuntimeError:
+                pass
+        if needs_sync:
+            schedule_firebase_sync()

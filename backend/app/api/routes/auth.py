@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.core.config import get_settings
 from app.core.security import hash_password, verify_password, create_access_token
 from app.core.email import send_password_reset_email, send_otp_email
+from app.core.firebase_bridge import create_firebase_custom_token
 from app.models.user import User
 from app.models.driver import Driver
 from app.models.parent import Parent
@@ -46,6 +47,9 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
             detail="Account is deactivated. Contact your administrator.",
         )
 
+    if user.role == UserRole.BUS_COORDINATOR:
+        raise HTTPException(status_code=403, detail="Use the mobile coordinator login")
+
     user.last_login = datetime.now(timezone.utc)
 
     token_data = {"sub": user.id, "role": user.role.value}
@@ -57,9 +61,15 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
     await db.commit()
 
     token = create_access_token(data=token_data)
+    firebase_token = create_firebase_custom_token(
+        uid=user.id,
+        role=user.role.value,
+        school_id=user.school_id,
+    )
 
     return TokenResponse(
         access_token=token,
+        firebase_token=firebase_token,
         user=UserResponse.model_validate(user),
     )
 
@@ -71,6 +81,10 @@ async def register_user(
     current_user: User = Depends(get_current_user),
 ):
     """Create a new user (admin-only operation)."""
+    if data.role == UserRole.BUS_COORDINATOR and current_user.role in (UserRole.SCHOOL_ADMIN, UserRole.SUPER_ADMIN):
+        from app.api.routes.users import create_user
+        return await create_user(data, db, current_user)
+
     # Only admins can create users
     if current_user.role not in (UserRole.SUPER_ADMIN, UserRole.SCHOOL_ADMIN):
         raise HTTPException(status_code=403, detail="Only admins can create users")
@@ -110,6 +124,17 @@ async def register_user(
 async def get_profile(current_user: User = Depends(get_current_user)):
     """Get the current authenticated user's profile."""
     return UserResponse.model_validate(current_user)
+
+
+@router.post("/firebase-token")
+async def get_firebase_token(current_user: User = Depends(get_current_user)):
+    """Issue a fresh Firebase Custom Auth token for an authenticated session."""
+    firebase_token = create_firebase_custom_token(
+        uid=current_user.id,
+        role=current_user.role.value,
+        school_id=current_user.school_id,
+    )
+    return {"firebase_token": firebase_token}
 
 
 @router.patch("/me", response_model=UserResponse)

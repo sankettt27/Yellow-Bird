@@ -16,6 +16,7 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    firebase_token: str | None = None
     user: "UserResponse"
 
 
@@ -39,6 +40,7 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
+    coordinator_bus_id: str | None = None
     password: str = Field(..., min_length=6)
 
 

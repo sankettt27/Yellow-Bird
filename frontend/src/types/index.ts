@@ -174,6 +174,7 @@ export interface LoginRequest {
 export interface TokenResponse {
   access_token: string;
   token_type: string;
+  firebase_token?: string | null;
   user: User;
 }
 

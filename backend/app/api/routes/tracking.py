@@ -7,12 +7,13 @@ from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, func
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db, async_session_factory
 from app.core.security import decode_access_token
-from app.models import Trip, Bus, Driver, TripLocation
+from app.core.firebase_bridge import send_fcm_push, sync_bus_status_to_firestore
+from app.models import Trip, Bus, Driver, TripLocation, DeviceToken
 from app.models.enums import TripStatus, BusStatus, DriverStatus, UserRole
 from app.schemas import TripCreate, TripResponse, LocationUpdate, PaginatedResponse
 from app.api.deps import get_current_user
@@ -36,6 +37,40 @@ def _calculate_trip_age_hours(started_at: datetime | None) -> float:
     return (now - started).total_seconds() / 3600
 
 
+async def _dispatch_parent_push(
+    db: AsyncSession,
+    user_ids: list[str],
+    title: str,
+    body: str,
+    event_type: str,
+    bus_id: str,
+    trip_id: str,
+) -> None:
+    """Send FCM push notifications to registered parent devices and prune dead tokens."""
+    if not user_ids:
+        return
+    tok_res = await db.execute(
+        select(DeviceToken.fcm_token).where(DeviceToken.user_id.in_(set(user_ids)))
+    )
+    tokens = [row[0] for row in tok_res.all() if row[0]]
+    if not tokens:
+        return
+    stale = await send_fcm_push(
+        tokens=tokens,
+        title=title,
+        body=body,
+        data={
+            "event_type": event_type,
+            "bus_id": bus_id,
+            "trip_id": trip_id,
+            "route": "/parent/tracking",
+        },
+    )
+    if stale:
+        await db.execute(delete(DeviceToken).where(DeviceToken.fcm_token.in_(stale)))
+        await db.commit()
+
+
 # ─── REST: Trip Lifecycle ────────────────────────────────────
 
 @router.post("/trips/start", response_model=TripResponse)
@@ -47,6 +82,18 @@ async def start_trip(
     """Start a new trip — sets bus and driver to ON_TRIP status.
     If driver already has an active trip, returns the existing one.
     Auto-completes stale trips older than 12 hours."""
+
+    driver = await db.get(Driver, data.driver_id)
+    bus = await db.get(Bus, data.bus_id)
+    if not driver or not bus or driver.assigned_bus_id != bus.id:
+        raise HTTPException(400, "Select the driver assigned to this bus")
+    if current_user.role == UserRole.DRIVER:
+        if driver.user_id != current_user.id or bus.school_id != current_user.school_id:
+            raise HTTPException(403, "Bus is not assigned to this driver")
+    elif current_user.role != UserRole.SUPER_ADMIN and not (
+        current_user.role == UserRole.SCHOOL_ADMIN and current_user.school_id == bus.school_id
+    ):
+        raise HTTPException(403, "Trip start is restricted to the assigned driver or school admin")
 
     # ─── Guard: check for existing active trip for this driver ─────────────
     existing_result = await db.execute(
@@ -82,24 +129,16 @@ async def start_trip(
     trip = Trip(
         bus_id=data.bus_id,
         driver_id=data.driver_id,
-        route_id=data.route_id,
+        route_id=bus.assigned_route_id,
         trip_type=data.trip_type,
         status=TripStatus.IN_PROGRESS,
         started_at=datetime.now(timezone.utc),
     )
     db.add(trip)
 
-    # Update bus status
-    bus_result = await db.execute(select(Bus).where(Bus.id == data.bus_id))
-    bus = bus_result.scalar_one_or_none()
-    if bus:
-        bus.status = BusStatus.ON_TRIP
-
-    # Update driver status
-    driver_result = await db.execute(select(Driver).where(Driver.id == data.driver_id))
-    driver = driver_result.scalar_one_or_none()
-    if driver:
-        driver.status = DriverStatus.ON_TRIP
+    await db.flush()
+    bus.status = BusStatus.ON_TRIP
+    driver.status = DriverStatus.ON_TRIP
 
     # Initialize Route Progress if bus has an assigned route
     if bus and bus.assigned_route_id:
@@ -115,6 +154,7 @@ async def start_trip(
     await db.flush()
 
     # ─── Create DB notifications for all parents of students on this bus ─────
+    parent_user_ids: list[str] = []
     if bus:
         students_result = await db.execute(
             select(Student)
@@ -128,6 +168,7 @@ async def start_trip(
 
         for student in students:
             if student.parent and student.parent.user_id:
+                parent_user_ids.append(student.parent.user_id)
                 notif = Notification(
                     school_id=bus.school_id,
                     user_id=student.parent.user_id,
@@ -156,6 +197,23 @@ async def start_trip(
     )
 
     await db.commit()
+    await sync_bus_status_to_firestore(
+        bus_id=data.bus_id,
+        status="in_progress",
+        trip_id=trip.id,
+        event_type="TRIP_STARTED",
+        message=f"Bus {bus.bus_number if bus else ''} has started its trip!",
+    )
+    if bus:
+        await _dispatch_parent_push(
+            db=db,
+            user_ids=parent_user_ids,
+            title=f"Bus {bus.bus_number} started",
+            body=f"Driver {current_user.full_name or 'assigned'} has started the trip. Tap to track live.",
+            event_type="TRIP_STARTED",
+            bus_id=data.bus_id,
+            trip_id=trip.id,
+        )
     return TripResponse.model_validate(trip)
 
 
@@ -193,6 +251,7 @@ async def end_trip(
     await db.flush()
 
     # ─── Create DB notifications for all parents of students on this bus ─────
+    parent_user_ids: list[str] = []
     if bus:
         students_result = await db.execute(
             select(Student)
@@ -203,6 +262,7 @@ async def end_trip(
 
         for student in students:
             if student.parent and student.parent.user_id:
+                parent_user_ids.append(student.parent.user_id)
                 notif = Notification(
                     school_id=bus.school_id,
                     user_id=student.parent.user_id,
@@ -229,6 +289,23 @@ async def end_trip(
     )
 
     await db.commit()
+    await sync_bus_status_to_firestore(
+        bus_id=trip.bus_id,
+        status="completed",
+        trip_id=trip.id,
+        event_type="TRIP_ENDED",
+        message="The bus trip has been completed.",
+    )
+    if bus:
+        await _dispatch_parent_push(
+            db=db,
+            user_ids=parent_user_ids,
+            title=f"Bus {bus.bus_number} trip completed",
+            body="The school bus trip has been completed.",
+            event_type="TRIP_ENDED",
+            bus_id=trip.bus_id,
+            trip_id=trip.id,
+        )
     return TripResponse.model_validate(trip)
 
 
