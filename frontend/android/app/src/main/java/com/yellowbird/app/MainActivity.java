@@ -45,7 +45,7 @@ public class MainActivity extends BridgeActivity {
         enterFullscreen();
         if (!launchShown) {
             launchShown = true;
-            launchImage = new android.widget.ImageView(this);
+            launchImage = new LaunchImageView(this);
             launchImage.setBackgroundColor(android.graphics.Color.WHITE);
             launchImage.setImageResource(R.drawable.splash_screen);
             launchImage.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
