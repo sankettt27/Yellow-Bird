@@ -168,6 +168,10 @@ export async function firebaseMobileLogin(
       throw new Error('This app is for Drivers and Parents only. Please use the Admin Portal.');
     }
 
+    if (user.role === ROLES.BUS_COORDINATOR) {
+      const response = await api.post('/auth/login', { email: normalizedEmail, password });
+      return { token: response.data.access_token, user };
+    }
     const token = await cred.user.getIdToken();
     return { token, user };
   } catch (firebaseError: any) {
@@ -280,6 +284,10 @@ export async function fetchFirebaseSchools(): Promise<FirebasePublicSchool[]> {
 
 export async function fetchDriverView(userId: string, role?: string): Promise<DriverViewDoc | null> {
   const collectionName = role === 'bus_coordinator' ? 'coordinator_views' : 'driver_views';
+  if (role === 'bus_coordinator') {
+    const response = await api.get<DriverViewDoc>('/coordinators/me');
+    return response.data;
+  }
   const snap = await getDoc(doc(db, collectionName, userId));
   if (snap.exists()) return snap.data() as DriverViewDoc;
   if (role === 'bus_coordinator') {
