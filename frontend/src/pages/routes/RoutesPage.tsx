@@ -2,6 +2,7 @@
  * Routes & Bus Stops Management Page.
  */
 
+import { RouteReviewQueue } from './RouteReviewQueue';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Route as RouteIcon, MapPin, Plus, Trash2, Clock, Navigation, X } from 'lucide-react';
@@ -97,6 +98,8 @@ export function RoutesPage() {
           )}
         </div>
       </div>
+
+      <RouteReviewQueue />
 
       {/* Tabs */}
       <div className="flex border-b border-gray-200 dark:border-gray-700">

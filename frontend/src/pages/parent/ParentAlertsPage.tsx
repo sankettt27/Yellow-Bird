@@ -4,6 +4,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Check, AlertCircle, Info, Navigation, Truck, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
+import {
+  fetchParentNotifications,
+  isMobileRuntime,
+  markAllNotificationsReadFirebase,
+  markNotificationReadFirebase,
+} from '@/lib/firebaseMobile';
+import { useAuthStore } from '@/stores/authStore';
 import { cn } from '@/lib/utils';
 
 interface NotificationItem {
@@ -18,7 +25,7 @@ interface NotificationItem {
 
 const typeColors: Record<string, string> = {
   trip_started: 'bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400',
-  trip_ended: 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400',
+  trip_ended: 'bg-[#E9EFE6] text-[#35433B]',
   bus_near_stop: 'bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400',
   bus_delayed: 'bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400',
   emergency: 'bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400',
@@ -55,21 +62,29 @@ function timeAgo(dateStr: string): string {
 
 export function ParentAlertsPage() {
   const queryClient = useQueryClient();
+  const { user } = useAuthStore();
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
 
   const { data: notifications = [], isLoading } = useQuery<NotificationItem[]>({
     queryKey: ['parent-notifications', filter],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        return fetchParentNotifications(user.id, filter === 'unread');
+      }
       const params = filter === 'unread' ? '?unread_only=true' : '';
       const res = await api.get(`/notifications${params}`);
       return res.data;
     },
-    refetchInterval: 15_000,
+    refetchInterval: isMobileRuntime() ? false : 15_000,
   });
 
   const handleMarkAsRead = async (id: string) => {
     try {
-      await api.patch(`/notifications/${id}/read`);
+      if (isMobileRuntime()) {
+        await markNotificationReadFirebase(id);
+      } else {
+        await api.patch(`/notifications/${id}/read`);
+      }
       queryClient.invalidateQueries({ queryKey: ['parent-notifications'] });
       queryClient.invalidateQueries({ queryKey: ['notification-unread-count'] });
     } catch (err) {
@@ -79,7 +94,11 @@ export function ParentAlertsPage() {
 
   const handleMarkAllRead = async () => {
     try {
-      await api.patch('/notifications/read-all');
+      if (isMobileRuntime() && user?.id) {
+        await markAllNotificationsReadFirebase(user.id);
+      } else {
+        await api.patch('/notifications/read-all');
+      }
       toast.success('All notifications marked as read');
       queryClient.invalidateQueries({ queryKey: ['parent-notifications'] });
       queryClient.invalidateQueries({ queryKey: ['notification-unread-count'] });

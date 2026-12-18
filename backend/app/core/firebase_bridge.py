@@ -482,3 +482,26 @@ async def firestore_list_collection(collection: str, page_size: int = 200) -> li
     except Exception as exc:
         logger.warning("Firestore list %s warning: %s", collection, exc)
         return []
+
+async def read_coordinator_submissions(user_id: str) -> list[dict[str, Any]]:
+    """Read immutable submissions under this SQL coordinator's Firebase UID."""
+    sa = _load_service_account()
+    token = await _get_google_access_token() if sa else None
+    if not token:
+        raise RuntimeError("Firebase mirror credentials are unavailable")
+    project = _get_project_id(sa)
+    url = (f"https://firestore.googleapis.com/v1/projects/{project}/databases/(default)"
+           f"/documents/coordinator_views/{user_id}/submissions")
+    params = {"pageSize": 200}
+    items = []
+    async with httpx.AsyncClient(timeout=15) as client:
+        while True:
+            res = await client.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
+            res.raise_for_status()
+            page = res.json()
+            for doc in page.get("documents", []):
+                fields = {k: _from_fs_value(v) for k, v in doc.get("fields", {}).items()}
+                items.append({**fields, "submission_id": doc["name"].rsplit("/", 1)[-1]})
+            if not page.get("nextPageToken"):
+                return items
+            params["pageToken"] = page["nextPageToken"]

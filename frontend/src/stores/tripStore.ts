@@ -14,6 +14,26 @@ import { create } from 'zustand';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
 import { wsClient } from '@/lib/socket';
+import {
+  publishBusLocationToFirebase,
+  publishBusTripEventToFirebase,
+} from '@/lib/firebaseLive';
+import { auth } from '@/lib/firebase';
+import {
+  endFirebaseTrip,
+  fetchDriverView,
+  findActiveFirebaseTrip,
+  isMobileRuntime,
+  startFirebaseTrip,
+} from '@/lib/firebaseMobile';
+import {
+  getNativeTrackingStatus,
+  isNativeAndroid,
+  refreshNativeTrackingTokens,
+  startNativeBackgroundTracking,
+  stopNativeBackgroundTracking,
+  subscribeNativeTrackingStatus,
+} from '@/lib/backgroundTracking';
 import type { Trip } from '@/types';
 import { Geolocation } from '@capacitor/geolocation';
 
@@ -63,18 +83,26 @@ interface TripState {
   } | null;
   pingsCount: number;
 
-  // WebSocket
+  // WebSocket / Live Background Sync
   isWsConnected: boolean;
+  bgServiceActive: boolean;
+  queuedCount: number;
+  internetOnline: boolean;
+  lastHeartbeatAtMs: number | null;
+  interruptedTripDetected: boolean;
 
   // Watch handle (not reactive, just stored here for cleanup)
   _watchId: string | null;
   _wakeLock: any | null;
   _visibilityHandler: (() => void) | null;
+  _nativeUnsub: (() => void) | null;
+  _networkCleanup: (() => void) | null;
 
   // Actions
   startTrip: (busId: string, driverId: string) => Promise<void>;
   endTrip: () => Promise<void>;
   resumeTrip: () => Promise<void>;
+  dismissInterruptedNotice: () => void;
   requestPrecisePermission: () => Promise<void>;
   _beginGps: (busId: string, tripId: string) => void;
   _requestWakeLock: () => Promise<void>;
@@ -96,24 +124,65 @@ export const useTripStore = create<TripState>((set, get) => ({
   routeProgress: null,
   pingsCount: 0,
   isWsConnected: false,
+  bgServiceActive: false,
+  queuedCount: 0,
+  internetOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  lastHeartbeatAtMs: null,
+  interruptedTripDetected: false,
   _watchId: null,
   _wakeLock: null,
   _visibilityHandler: null,
+  _nativeUnsub: null,
+  _networkCleanup: null,
 
   startTrip: async (busId: string, driverId: string) => {
     try {
-      const res = await api.post('/tracking/trips/start', {
-        bus_id: busId,
-        driver_id: driverId,
-        trip_type: 'MORNING',
-      });
-      const trip: Trip = res.data;
+      let trip: Trip;
+      if (isMobileRuntime()) {
+        const uid = auth.currentUser?.uid;
+        if (!uid) throw new Error('Not signed in to Firebase.');
+        const view = await fetchDriverView(uid);
+        trip = await startFirebaseTrip({
+          userId: uid,
+          driverId,
+          busId,
+          routeId: view?.route?.id ?? view?.bus?.assigned_route_id ?? null,
+          schoolId: view?.bus?.school_id ?? null,
+          busNumber: view?.bus?.bus_number ?? view?.driver?.bus_number ?? null,
+          parentUserIds: view?.parent_user_ids ?? [],
+        });
+      } else {
+        const res = await api.post('/tracking/trips/start', {
+          bus_id: busId,
+          driver_id: driverId,
+          trip_type: 'MORNING',
+        });
+        trip = res.data;
+      }
       saveTripToStorage(trip);
-      set({ currentTrip: trip, isTracking: true });
-      toast.success('Trip started! Broadcasting live location.');
+      set({
+        currentTrip: trip,
+        isTracking: true,
+        interruptedTripDetected: false,
+      });
+      toast.success('Trip started! Background GPS service active.');
+      void publishBusTripEventToFirebase(trip.bus_id, 'TRIP_STARTED', {
+        trip_id: trip.id,
+        driver_id: trip.driver_id,
+        message: 'Bus trip started.',
+      });
+      if (isNativeAndroid()) {
+        await startNativeBackgroundTracking({
+          busId: trip.bus_id,
+          tripId: trip.id,
+          driverId: trip.driver_id,
+          driverUserId: auth.currentUser?.uid || trip.driver_id,
+        });
+        set({ bgServiceActive: true });
+      }
       get()._beginGps(trip.bus_id, trip.id);
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to start trip');
+      toast.error(err.response?.data?.detail || err?.message || 'Failed to start trip');
       throw err;
     }
   },
@@ -122,13 +191,36 @@ export const useTripStore = create<TripState>((set, get) => ({
     const { currentTrip } = get();
     if (!currentTrip) return;
     try {
-      await api.post(`/tracking/trips/${currentTrip.id}/end`);
+      if (isNativeAndroid()) {
+        await stopNativeBackgroundTracking().catch(() => {});
+      }
+      if (isMobileRuntime()) {
+        const uid = auth.currentUser?.uid;
+        const view = uid ? await fetchDriverView(uid) : null;
+        await endFirebaseTrip({
+          tripId: currentTrip.id,
+          busId: currentTrip.bus_id,
+          busNumber: view?.bus?.bus_number ?? view?.driver?.bus_number ?? null,
+          parentUserIds: view?.parent_user_ids ?? [],
+        });
+      } else {
+        await api.post(`/tracking/trips/${currentTrip.id}/end`);
+      }
+      await publishBusTripEventToFirebase(currentTrip.bus_id, 'TRIP_ENDED', {
+        trip_id: currentTrip.id,
+        driver_id: currentTrip.driver_id,
+        message: 'Bus trip completed.',
+      });
       await get()._haltGps();
       saveTripToStorage(null);
       set({
         currentTrip: null,
         isTracking: false,
         isWsConnected: false,
+        bgServiceActive: false,
+        queuedCount: 0,
+        lastHeartbeatAtMs: null,
+        interruptedTripDetected: false,
         gpsData: null,
         routeProgress: null,
         gpsStatus: 'idle',
@@ -136,7 +228,7 @@ export const useTripStore = create<TripState>((set, get) => ({
       });
       toast.success('Trip completed! Location sharing stopped.');
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to end trip');
+      toast.error(err.response?.data?.detail || err?.message || 'Failed to end trip');
       throw err;
     }
   },
@@ -147,18 +239,59 @@ export const useTripStore = create<TripState>((set, get) => ({
 
     set({ isResuming: true });
     try {
-      const res = await api.get('/tracking/trips/my-active');
-      const trip: Trip | null = res.data;
+      const nativeStatus = await getNativeTrackingStatus().catch(() => null);
+      let trip: Trip | null = null;
+      if (isMobileRuntime()) {
+        await auth.authStateReady();
+        const uid = auth.currentUser?.uid;
+        trip = uid ? await findActiveFirebaseTrip(uid) : null;
+      } else {
+        const res = await api.get('/tracking/trips/my-active');
+        trip = res.data;
+      }
 
       if (trip) {
-        // Active trip found on server — restore state and restart GPS
+        const wasInterrupted =
+          !!nativeStatus?.interruptedWasActive ||
+          (isNativeAndroid() && nativeStatus != null && !nativeStatus.isRunning);
         saveTripToStorage(trip);
-        set({ currentTrip: trip, isTracking: true });
+        set({
+          currentTrip: trip,
+          isTracking: true,
+          bgServiceActive: !!nativeStatus?.isRunning,
+          queuedCount: nativeStatus?.queuedCount ?? 0,
+          lastHeartbeatAtMs: nativeStatus?.lastHeartbeatAtMs || null,
+          interruptedTripDetected: wasInterrupted,
+        });
+        if (isNativeAndroid()) {
+          await startNativeBackgroundTracking({
+            busId: trip.bus_id,
+            tripId: trip.id,
+            driverId: trip.driver_id,
+            driverUserId: auth.currentUser?.uid || trip.driver_id,
+          });
+          set({ bgServiceActive: true });
+        }
+        if (wasInterrupted) {
+          toast('Background tracking was interrupted when the app closed. Resuming now.', {
+            icon: '⚠️',
+            duration: 5000,
+          });
+        }
         get()._beginGps(trip.bus_id, trip.id);
       } else {
+        if (nativeStatus?.isRunning) {
+          await stopNativeBackgroundTracking().catch(() => {});
+        }
         // No active trip — clear any stale local state
         saveTripToStorage(null);
-        set({ currentTrip: null, isTracking: false, gpsStatus: 'idle' });
+        set({
+          currentTrip: null,
+          isTracking: false,
+          bgServiceActive: false,
+          interruptedTripDetected: false,
+          gpsStatus: 'idle',
+        });
       }
     } catch (err) {
       // Network error — keep whatever local state we have
@@ -167,6 +300,8 @@ export const useTripStore = create<TripState>((set, get) => ({
       set({ isResuming: false });
     }
   },
+
+  dismissInterruptedNotice: () => set({ interruptedTripDetected: false }),
 
   _requestWakeLock: async () => {
     if ('wakeLock' in navigator) {
@@ -237,14 +372,59 @@ export const useTripStore = create<TripState>((set, get) => ({
       // Browser or permission API not available — continue
     }
 
-    wsClient.connectDriver(busId);
-    wsClient.onConnect(() => set({ isWsConnected: true }));
-    wsClient.onDisconnect(() => set({ isWsConnected: false }));
-    wsClient.onMessage((data) => {
-      if (data.route_progress) {
-        set({ routeProgress: data.route_progress });
-      }
-    });
+    const firebaseOnly = isMobileRuntime();
+    const nativeAndroid = isNativeAndroid();
+
+    if (typeof window !== 'undefined' && !get()._networkCleanup) {
+      const handleOnline = () => {
+        set({ internetOnline: true });
+        void refreshNativeTrackingTokens();
+      };
+      const handleOffline = () => set({ internetOnline: false });
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('offline', handleOffline);
+      set({
+        internetOnline: navigator.onLine,
+        _networkCleanup: () => {
+          window.removeEventListener('online', handleOnline);
+          window.removeEventListener('offline', handleOffline);
+        },
+      });
+    }
+
+    if (nativeAndroid && !get()._nativeUnsub) {
+      void subscribeNativeTrackingStatus((status) => {
+        set((s) => ({
+          bgServiceActive: status.isRunning,
+          queuedCount: status.queuedCount ?? 0,
+          lastHeartbeatAtMs: status.lastHeartbeatAtMs || s.lastHeartbeatAtMs,
+          ...(status.lastLat && status.lastLng
+            ? {
+                gpsData: {
+                  lat: status.lastLat,
+                  lng: status.lastLng,
+                  speed: status.lastSpeed ?? 0,
+                  accuracy: status.lastAccuracy ?? 0,
+                },
+                gpsStatus: 'active',
+              }
+            : {}),
+        }));
+      }).then((unsub) => set({ _nativeUnsub: unsub }));
+    }
+
+    if (firebaseOnly) {
+      set({ isWsConnected: typeof navigator === 'undefined' ? true : navigator.onLine });
+    } else {
+      wsClient.connectDriver(busId);
+      wsClient.onConnect(() => set({ isWsConnected: true }));
+      wsClient.onDisconnect(() => set({ isWsConnected: false }));
+      wsClient.onMessage((data) => {
+        if (data.route_progress) {
+          set({ routeProgress: data.route_progress });
+        }
+      });
+    }
 
     // ── Phase 1: High-Precision Initial Fix ────────────────────────
     // Always use enableHighAccuracy: true and maximumAge: 0.
@@ -263,13 +443,23 @@ export const useTripStore = create<TripState>((set, get) => ({
           gpsStatus: 'active',
           pingsCount: s.pingsCount + 1,
         }));
-        wsClient.send({
+        if (!firebaseOnly) {
+          wsClient.send({
+            latitude,
+            longitude,
+            speed: speedKmh,
+            heading: heading ?? 0,
+            accuracy: accuracy ?? 0,
+            trip_id: tripId,
+          });
+        }
+        void publishBusLocationToFirebase(busId, {
+          trip_id: tripId,
           latitude,
           longitude,
           speed: speedKmh,
           heading: heading ?? 0,
           accuracy: accuracy ?? 0,
-          trip_id: tripId,
         });
       }
     } catch {
@@ -329,14 +519,26 @@ export const useTripStore = create<TripState>((set, get) => ({
             gpsStatus: 'active',
             pingsCount: s.pingsCount + 1,
           }));
-          wsClient.send({
-            latitude,
-            longitude,
-            speed: speedKmh,
-            heading: heading ?? 0,
-            accuracy: accuracy ?? 0,
-            trip_id: tripId,
-          });
+          if (!firebaseOnly) {
+            wsClient.send({
+              latitude,
+              longitude,
+              speed: speedKmh,
+              heading: heading ?? 0,
+              accuracy: accuracy ?? 0,
+              trip_id: tripId,
+            });
+          }
+          if (!nativeAndroid) {
+            void publishBusLocationToFirebase(busId, {
+              trip_id: tripId,
+              latitude,
+              longitude,
+              speed: speedKmh,
+              heading: heading ?? 0,
+              accuracy: accuracy ?? 0,
+            });
+          }
         }
       }
     );
@@ -345,21 +547,32 @@ export const useTripStore = create<TripState>((set, get) => ({
   },
 
   _haltGps: async () => {
-    const { _watchId, _wakeLock, _visibilityHandler } = get();
+    const { _watchId, _wakeLock, _visibilityHandler, _nativeUnsub, _networkCleanup } = get();
     if (_watchId !== null) {
       await Geolocation.clearWatch({ id: _watchId });
     }
     if (_wakeLock !== null) {
-      try { _wakeLock.release(); } catch (e) {}
+      try { _wakeLock.release(); } catch (e) { }
     }
     if (_visibilityHandler !== null) {
       document.removeEventListener('visibilitychange', _visibilityHandler);
     }
-    wsClient.disconnect();
-    set({ _watchId: null, _wakeLock: null, _visibilityHandler: null });
+    _nativeUnsub?.();
+    _networkCleanup?.();
+    if (!isMobileRuntime()) {
+      wsClient.disconnect();
+    }
+    set({
+      _watchId: null,
+      _wakeLock: null,
+      _visibilityHandler: null,
+      _nativeUnsub: null,
+      _networkCleanup: null,
+    });
   },
 
   reset: () => {
+    void stopNativeBackgroundTracking().catch(() => {});
     get()._haltGps();
     saveTripToStorage(null);
     set({
@@ -370,6 +583,10 @@ export const useTripStore = create<TripState>((set, get) => ({
       gpsData: null,
       pingsCount: 0,
       isWsConnected: false,
+      bgServiceActive: false,
+      queuedCount: 0,
+      lastHeartbeatAtMs: null,
+      interruptedTripDetected: false,
     });
   },
 }));

@@ -11,6 +11,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import api from '@/lib/api';
+import { firebaseSendResetEmail, isMobileRuntime } from '@/lib/firebaseMobile';
 
 const forgotSchema = z.object({
   email: z.string().min(1, 'Please enter your email or username'),
@@ -35,10 +36,16 @@ export function ForgotPasswordPage() {
     setIsLoading(true);
     setError(null);
     try {
-      await api.post('/auth/forgot-password', { email: data.email });
+      if (isMobileRuntime()) {
+        await firebaseSendResetEmail(data.email);
+      } else {
+        await api.post('/auth/forgot-password', { email: data.email });
+      }
       setIsSuccess(true);
     } catch (err: any) {
-      if (!err.response) {
+      if (isMobileRuntime()) {
+        setError(err?.message || 'Something went wrong. Please try again.');
+      } else if (!err.response) {
         setError('Cannot connect to server. Please make sure the backend is running.');
       } else {
         // API always returns success to prevent email enumeration,

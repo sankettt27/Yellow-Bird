@@ -12,6 +12,12 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
+import {
+  fetchDriverView,
+  fetchFirebaseSchools,
+  firebaseUpdateProfile,
+  isMobileRuntime,
+} from '@/lib/firebaseMobile';
 import type { Driver } from '@/types';
 import { useAuthStore } from '@/stores/authStore';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -112,7 +118,6 @@ export function DriverProfileTab() {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [fullName, setFullName] = useState(user?.full_name || '');
   const [phone, setPhone] = useState(user?.phone || '');
-  const [schoolId, setSchoolId] = useState(user?.school_id || '');
   const [licenseNumber, setLicenseNumber] = useState('');
   const [emergencyContact, setEmergencyContact] = useState('');
 
@@ -122,7 +127,7 @@ export function DriverProfileTab() {
   const handleLogoutPress = () => {
     if (isTripActive) {
       toast.error('You cannot sign out while a trip is running. Please end the trip first.', {
-        icon: '🚌',
+        icon: 'Bus',
         duration: 4000,
       });
       return;
@@ -135,59 +140,75 @@ export function DriverProfileTab() {
     logout();
   };
 
-  const { data: schools = [], isLoading: isLoadingSchools } = useQuery<PublicSchool[]>({
+  const { data: schools = [] } = useQuery<PublicSchool[]>({
     queryKey: ['public-schools'],
     queryFn: async () => {
+      if (isMobileRuntime()) {
+        return fetchFirebaseSchools();
+      }
       const res = await api.get('/schools/public');
       return res.data;
     },
   });
 
-  const { data: driver } = useQuery<Driver>({
-    queryKey: ['driver-me'],
+  const { data: driver } = useQuery<Driver | null>({
+    queryKey: ['driver-me', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        const view = await fetchDriverView(user.id, user.role);
+        return view?.driver ?? null;
+      }
       const res = await api.get('/drivers/me');
       return res.data;
     },
-    enabled: user?.role === 'driver',
+    enabled: user?.role === 'driver' || user?.role === 'bus_coordinator',
   });
 
   useEffect(() => {
     setFullName(user?.full_name || '');
     setPhone(user?.phone || '');
-    setSchoolId(user?.school_id || '');
     if (driver) {
       setLicenseNumber(driver.license_number || '');
       setEmergencyContact(driver.emergency_contact || '');
     }
   }, [user, driver]);
 
-  const currentSchool = schools.find((s) => s.id === (isEditing ? schoolId : user?.school_id || schoolId));
+  const currentSchool = schools.find((s) => s.id === user?.school_id);
 
   const handleSaveProfile = async () => {
     setIsSaving(true);
     try {
-      // 1. Update auth user details (name, phone, school_id)
-      const authRes = await api.patch('/auth/me', {
-        full_name: fullName,
-        phone: phone || null,
-        school_id: schoolId || null,
-      });
-      updateUser(authRes.data);
-
-      // 2. Update driver profile details if driver record exists
-      if (driver) {
-        await api.patch('/drivers/me', {
+      if (isMobileRuntime() && user?.id) {
+        await firebaseUpdateProfile(user.id, {
+          full_name: fullName,
+          phone: phone || null,
           license_number: licenseNumber || null,
           emergency_contact: emergencyContact || null,
         });
+        updateUser({ full_name: fullName, phone: phone || null });
         queryClient.invalidateQueries({ queryKey: ['driver-me'] });
+      } else {
+        // 1. Update auth user details (name, phone, school_id)
+        const authRes = await api.patch('/auth/me', {
+          full_name: fullName,
+          phone: phone || null,
+        });
+        updateUser(authRes.data);
+
+        // 2. Update driver profile details if driver record exists
+        if (driver) {
+          await api.patch('/drivers/me', {
+            license_number: licenseNumber || null,
+            emergency_contact: emergencyContact || null,
+          });
+          queryClient.invalidateQueries({ queryKey: ['driver-me'] });
+        }
       }
 
       toast.success('Driver profile updated successfully!');
       setIsEditing(false);
     } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Failed to update driver profile';
+      const msg = err.response?.data?.detail || err?.message || 'Failed to update driver profile';
       toast.error(msg);
     } finally {
       setIsSaving(false);
@@ -213,7 +234,7 @@ export function DriverProfileTab() {
             <p className="text-white/60 text-xs mt-0.5 truncate">{user?.email}</p>
             <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 text-[10px] font-bold uppercase tracking-wider">
               <Shield className="w-3 h-3" />
-              Driver
+              {user?.role === 'bus_coordinator' ? 'Bus Coordinator' : 'Driver'}
             </div>
           </div>
         </div>
@@ -232,7 +253,7 @@ export function DriverProfileTab() {
             Personal & License Information
           </h3>
 
-          {!isEditing ? (
+          {user?.role === 'bus_coordinator' ? null : !isEditing ? (
             <button
               onClick={() => setIsEditing(true)}
               className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-500/10 rounded-xl hover:bg-brand-100 transition-colors"
@@ -247,7 +268,6 @@ export function DriverProfileTab() {
                   setIsEditing(false);
                   setFullName(user?.full_name || '');
                   setPhone(user?.phone || '');
-                  setSchoolId(user?.school_id || '');
                   setLicenseNumber(driver?.license_number || '');
                   setEmergencyContact(driver?.emergency_contact || '');
                 }}
@@ -304,56 +324,9 @@ export function DriverProfileTab() {
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                <span>Registered School</span>
-                <span className="text-[10px] text-amber-600 dark:text-amber-400 font-normal">Admin Verified Only</span>
-              </label>
-              {isLoadingSchools ? (
-                <div className="flex items-center gap-2 text-xs text-gray-400 py-2">
-                  <Loader2 className="w-4 h-4 animate-spin" /> Loading active schools...
-                </div>
-              ) : (
-                <select
-                  value={schoolId}
-                  onChange={(e) => setSchoolId(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
-                >
-                  <option value="">-- Select Registered School --</option>
-                  {schools.map((sch) => (
-                    <option key={sch.id} value={sch.id}>
-                      {sch.name} {sch.city ? `(${sch.city})` : ''}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {/* Selected School Preview Card */}
-              {currentSchool && (
-                <div className="mt-3 p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/40">
-                  <div className="flex items-start gap-3">
-                    {currentSchool.logo_url ? (
-                      <img
-                        src={currentSchool.logo_url}
-                        alt={currentSchool.name}
-                        className="w-12 h-12 rounded-xl object-cover bg-white border border-gray-200 dark:border-gray-700 shadow-sm flex-shrink-0"
-                      />
-                    ) : (
-                      <div className="w-12 h-12 rounded-xl bg-amber-500/10 dark:bg-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400 flex-shrink-0">
-                        <School className="w-6 h-6" />
-                      </div>
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <h4 className="text-sm font-bold text-gray-900 dark:text-white truncate">
-                        {currentSchool.name}
-                      </h4>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                        {currentSchool.address ? `${currentSchool.address}, ` : ''}{currentSchool.city} {currentSchool.state}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
+            <div className="rounded-xl border border-[#E7DFD0] bg-[#F8F6F0] p-3">
+              <p className="text-xs font-semibold text-[#35433B]">School and vehicle assignment</p>
+              <p className="mt-1 text-xs leading-relaxed text-[#817A6D]">Your school, assigned bus and route are managed by the school administrator and cannot be changed here.</p>
             </div>
 
             <div>
@@ -413,7 +386,7 @@ export function DriverProfileTab() {
         <SectionTitle>Driving Preferences</SectionTitle>
         <SettingRow
           icon={voiceAnnouncements ? Volume2 : VolumeX}
-          iconColor="text-blue-500"
+          iconColor="text-[#35433B]"
           label="Voice Announcements"
           description="Speak stop names and passenger counts aloud"
           right={<Toggle on={voiceAnnouncements} onToggle={setVoiceAnnouncements} />}

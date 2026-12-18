@@ -8,6 +8,14 @@
 import { create } from 'zustand';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
+import { signInFirebaseWithBridgeToken, signOutFirebase } from '@/lib/firebase';
+import {
+  firebaseMobileLogin,
+  firebaseValidateCurrentUser,
+  isMobileRuntime,
+} from '@/lib/firebaseMobile';
+import { unregisterPushDevice } from '@/lib/pushNotifications';
+import { stopNativeBackgroundTracking } from '@/lib/backgroundTracking';
 import type { User, LoginRequest, TokenResponse } from '@/types';
 
 interface AuthState {
@@ -21,6 +29,7 @@ interface AuthState {
   login: (credentials: LoginRequest) => Promise<void>;
   logout: () => void;
   loadFromStorage: () => void;
+  syncFirebaseSession: () => Promise<void>;
   clearError: () => void;
   updateUser: (userData: Partial<User>) => void;
   setSession: (token: string, user: User) => void;
@@ -61,8 +70,20 @@ export const useAuthStore = create<AuthState>((set) => ({
   login: async (credentials: LoginRequest) => {
     set({ isLoading: true, error: null });
     try {
-      const response = await api.post<TokenResponse>('/auth/login', credentials);
-      const { access_token, user } = response.data;
+      let access_token: string;
+      let user: User;
+      let firebase_token: string | null | undefined = null;
+
+      if (isMobileRuntime()) {
+        const res = await firebaseMobileLogin(credentials.email, credentials.password);
+        access_token = res.token;
+        user = res.user;
+      } else {
+        const response = await api.post<TokenResponse>('/auth/login', credentials);
+        access_token = response.data.access_token;
+        firebase_token = response.data.firebase_token;
+        user = response.data.user;
+      }
 
       // Store in localStorage for persistent login across browser restarts
       localStorage.setItem('access_token', access_token);
@@ -70,6 +91,10 @@ export const useAuthStore = create<AuthState>((set) => ({
       // Clean up any legacy sessionStorage
       sessionStorage.removeItem('access_token');
       sessionStorage.removeItem('user');
+
+      if (!isMobileRuntime() && firebase_token) {
+        void signInFirebaseWithBridgeToken(firebase_token);
+      }
 
       set({
         user,
@@ -80,7 +105,9 @@ export const useAuthStore = create<AuthState>((set) => ({
       });
     } catch (err: any) {
       let message: string;
-      if (!err.response) {
+      if (isMobileRuntime()) {
+        message = err?.message || 'Invalid email or password.';
+      } else if (!err.response) {
         // Network error — backend is not running
         message = 'Cannot connect to server. Please make sure the backend is running.';
       } else {
@@ -93,6 +120,9 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 
   logout: () => {
+    void stopNativeBackgroundTracking().catch(() => {});
+    void unregisterPushDevice();
+    void signOutFirebase();
     localStorage.removeItem('access_token');
     localStorage.removeItem('user');
     sessionStorage.removeItem('access_token');
@@ -103,6 +133,29 @@ export const useAuthStore = create<AuthState>((set) => ({
       isAuthenticated: false,
       error: null,
     });
+  },
+
+  syncFirebaseSession: async () => {
+    if (isMobileRuntime()) {
+      const verified = await firebaseValidateCurrentUser();
+      if (verified) {
+        localStorage.setItem('user', JSON.stringify(verified));
+        set({ user: verified });
+      } else {
+        localStorage.removeItem('access_token');
+        localStorage.removeItem('user');
+        set({ user: null, token: null, isAuthenticated: false });
+      }
+      return;
+    }
+    try {
+      const res = await api.post<{ firebase_token?: string | null }>('/auth/firebase-token');
+      if (res.data?.firebase_token) {
+        await signInFirebaseWithBridgeToken(res.data.firebase_token);
+      }
+    } catch {
+      // Optional bridge; ignore if backend Firebase credentials are not configured yet
+    }
   },
 
   loadFromStorage: () => {

@@ -28,6 +28,7 @@ from app.core.firebase_bridge import (
 from app.models import (
     Bus,
     BusStop,
+    CoordinatorAssignment,
     Driver,
     Parent,
     Route,
@@ -42,7 +43,7 @@ from app.models import (
 logger = logging.getLogger(__name__)
 
 _sync_task: asyncio.Task | None = None
-_sync_lock = asyncio.Lock()
+_sync_requested = False
 
 
 def _iso(dt: Any) -> str | None:
@@ -180,11 +181,15 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
             },
         ))
 
-    # Materialized Driver views
-    for d in drivers:
-        if not d.user:
-            continue
-        bus = bus_by_id.get(d.assigned_bus_id) if d.assigned_bus_id else None
+    # Both operators share the portal; only Driver rows identify daily drivers.
+    assignments = (await db.execute(select(CoordinatorAssignment))).scalars().all()
+    users_by_id = {u.id: u for u in users}
+    operators = [(d.user, d.assigned_bus_id, d) for d in drivers if d.user]
+    operators.extend((users_by_id[a.user_id], a.bus_id, None) for a in assignments)
+    for operator, bus_id, d in operators:
+        bus = bus_by_id.get(bus_id)
+        if bus and bus.school_id != operator.school_id:
+            bus = None
         route = bus.assigned_route if bus else None
         route_stops_list: list[dict[str, Any]] = []
         if route and route.route_stops:
@@ -222,15 +227,15 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
 
         driver_view = {
             "driver": {
-                "id": d.id,
-                "user_id": d.user_id,
-                "license_number": d.license_number,
-                "license_expiry": _iso(d.license_expiry),
-                "assigned_bus_id": d.assigned_bus_id,
-                "status": d.status.value,
-                "emergency_contact": d.emergency_contact,
-                "user_name": d.user.full_name,
-                "user_phone": d.user.phone,
+                "id": d.id if d else operator.id,
+                "user_id": operator.id,
+                "license_number": d.license_number if d else None,
+                "license_expiry": _iso(d.license_expiry) if d else None,
+                "assigned_bus_id": bus.id if bus else None,
+                "status": d.status.value if d else "available",
+                "emergency_contact": d.emergency_contact if d else None,
+                "user_name": operator.full_name,
+                "user_phone": operator.phone,
                 "bus_number": bus.bus_number if bus else None,
             },
             "bus": (
@@ -257,7 +262,7 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
                 else None
             ),
             "connections": {
-                "driver_name": d.user.full_name,
+                "driver_name": operator.full_name,
                 "bus_number": bus.bus_number if bus else None,
                 "route_name": route.name if route else None,
                 "students": conn_students,
@@ -265,7 +270,8 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
             "parent_user_ids": sorted(parent_user_ids),
             "updated_at_ms": now_ms,
         }
-        upserts.append(("driver_views", d.user_id, driver_view))
+        driver_view["is_active"] = bool(operator.is_active)
+        upserts.append(("driver_views" if d else "coordinator_views", operator.id, driver_view))
 
     # Materialized Parent views
     for p in parents:
@@ -328,9 +334,11 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
 
 
 async def _run_sync_background() -> None:
+    global _sync_requested
     try:
-        async with _sync_lock:
+        while _sync_requested:
             await asyncio.sleep(0.4)
+            _sync_requested = False
             async with async_session_factory() as session:
                 counts = await sync_all_to_firebase(session)
                 logger.info("Firebase sync completed: %s", counts)
@@ -342,7 +350,8 @@ def schedule_firebase_sync() -> None:
     """Schedule a debounced non-blocking PostgreSQL -> Firebase mirror sync."""
     if not is_firebase_configured():
         return
-    global _sync_task
+    global _sync_task, _sync_requested
+    _sync_requested = True
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -351,7 +360,7 @@ def schedule_firebase_sync() -> None:
         _sync_task = loop.create_task(_run_sync_background())
 
 
-_SYNC_MODELS = (School, User, Driver, Parent, Bus, Route, RouteStop, BusStop, Student)
+_SYNC_MODELS = (CoordinatorAssignment, School, User, Driver, Parent, Bus, Route, RouteStop, BusStop, Student)
 _IGNORED_USER_ATTRS = {"last_login", "session_token", "updated_at"}
 _hooks_registered = False
 
@@ -370,7 +379,7 @@ async def _delete_firebase_users(user_ids: list[str]) -> None:
     deletes: list[tuple[str, str]] = []
     for uid in user_ids:
         await firebase_auth_delete_user(uid)
-        deletes.extend([("users", uid), ("driver_views", uid), ("parent_views", uid)])
+        deletes.extend([("users", uid), ("driver_views", uid), ("coordinator_views", uid), ("parent_views", uid)])
     if deletes:
         await firestore_commit_writes(deletes=deletes)
 
@@ -382,8 +391,8 @@ def register_firebase_sync_hooks() -> None:
         return
     _hooks_registered = True
 
-    @event.listens_for(Session, "before_commit")
-    def _mark_sync_needed(session: Session) -> None:
+    @event.listens_for(Session, "before_flush")
+    def _mark_sync_needed(session: Session, flush_context, instances) -> None:
         if not is_firebase_configured():
             return
 
@@ -409,7 +418,7 @@ def register_firebase_sync_hooks() -> None:
         if needs_sync:
             session.info["needs_firebase_sync"] = True
         if deleted_users:
-            session.info["deleted_firebase_users"] = deleted_users
+            session.info.setdefault("deleted_firebase_users", []).extend(deleted_users)
 
     @event.listens_for(Session, "after_commit")
     def _trigger_sync_after_commit(session: Session) -> None:

@@ -83,6 +83,18 @@ async def start_trip(
     If driver already has an active trip, returns the existing one.
     Auto-completes stale trips older than 12 hours."""
 
+    driver = await db.get(Driver, data.driver_id)
+    bus = await db.get(Bus, data.bus_id)
+    if not driver or not bus or driver.assigned_bus_id != bus.id:
+        raise HTTPException(400, "Select the driver assigned to this bus")
+    if current_user.role == UserRole.DRIVER:
+        if driver.user_id != current_user.id or bus.school_id != current_user.school_id:
+            raise HTTPException(403, "Bus is not assigned to this driver")
+    elif current_user.role != UserRole.SUPER_ADMIN and not (
+        current_user.role == UserRole.SCHOOL_ADMIN and current_user.school_id == bus.school_id
+    ):
+        raise HTTPException(403, "Trip start is restricted to the assigned driver or school admin")
+
     # ─── Guard: check for existing active trip for this driver ─────────────
     existing_result = await db.execute(
         select(Trip)
@@ -117,24 +129,16 @@ async def start_trip(
     trip = Trip(
         bus_id=data.bus_id,
         driver_id=data.driver_id,
-        route_id=data.route_id,
+        route_id=bus.assigned_route_id,
         trip_type=data.trip_type,
         status=TripStatus.IN_PROGRESS,
         started_at=datetime.now(timezone.utc),
     )
     db.add(trip)
 
-    # Update bus status
-    bus_result = await db.execute(select(Bus).where(Bus.id == data.bus_id))
-    bus = bus_result.scalar_one_or_none()
-    if bus:
-        bus.status = BusStatus.ON_TRIP
-
-    # Update driver status
-    driver_result = await db.execute(select(Driver).where(Driver.id == data.driver_id))
-    driver = driver_result.scalar_one_or_none()
-    if driver:
-        driver.status = DriverStatus.ON_TRIP
+    await db.flush()
+    bus.status = BusStatus.ON_TRIP
+    driver.status = DriverStatus.ON_TRIP
 
     # Initialize Route Progress if bus has an assigned route
     if bus and bus.assigned_route_id:

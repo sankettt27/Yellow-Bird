@@ -13,14 +13,26 @@ import {
   Play, Square, Activity, Gauge,
   Clock, Wifi, WifiOff, AlertTriangle, CheckCircle2,
   Satellite, MapPin, Lock, Map as MapIcon, ChevronDown, ChevronUp, LocateFixed,
+  ShieldCheck, BatteryWarning, Radio,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuthStore } from '@/stores/authStore';
 import { useTripStore } from '@/stores/tripStore';
 import { useRouteBuilderStore } from '@/stores/routeBuilderStore';
+import { DriverBusTab } from './DriverBusTab';
 import { LiveRouteBuilder } from './LiveRouteBuilder';
 import { VideoSplashScreen } from '@/components/ui/VideoSplashScreen';
 import api from '@/lib/api';
+import { fetchDriverView, isMobileRuntime } from '@/lib/firebaseMobile';
+import {
+  checkTrackingReadiness,
+  isNativeAndroid,
+  openAndroidBatterySettings,
+  openAndroidLocationSettings,
+  requestBackgroundAlwaysPermission,
+  requestForegroundAndNotifications,
+  type TrackingPermissionsStatus,
+} from '@/lib/backgroundTracking';
 import type { Driver } from '@/types';
 import { Geolocation } from '@capacitor/geolocation';
 import { Capacitor } from '@capacitor/core';
@@ -40,12 +52,11 @@ function TripTimer({ startedAt }: { startedAt: string }) {
     setElapsed(`${h}:${m}:${s}`);
   }, [start]);
 
-  // Run tick on every render via useEffect
-  useState(() => {
+  useEffect(() => {
     tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  });
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [tick]);
 
   return <span className="font-mono text-xl font-bold text-brand-500">{elapsed}</span>;
 }
@@ -168,7 +179,7 @@ function DriverLiveMap({ lat, lng, accuracy }: { lat: number; lng: number; accur
 
       {/* Live Driver Badge */}
       <div className="absolute bottom-2.5 left-2.5 z-[400] px-2.5 py-1 rounded-full bg-white/90 dark:bg-gray-900/90 backdrop-blur-sm text-[10px] font-bold text-gray-700 dark:text-gray-300 shadow-sm flex items-center gap-1.5">
-        <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
+        <span className="w-2 h-2 rounded-full bg-[#D49B24] animate-pulse" />
         Live Vehicle Position
       </div>
     </div>
@@ -270,15 +281,42 @@ export function DriverDashboard() {
   // All trip/GPS state comes from the persistent store
   const {
     isTracking, currentTrip, gpsStatus, gpsData, gpsError, routeProgress,
-    pingsCount, isWsConnected, startTrip, endTrip, resumeTrip, isResuming,
+    pingsCount, isWsConnected, bgServiceActive, queuedCount, internetOnline,
+    lastHeartbeatAtMs, interruptedTripDetected, dismissInterruptedNotice,
+    startTrip, endTrip, resumeTrip, isResuming,
     isApproximateOnly, requestPrecisePermission,
   } = useTripStore();
 
   const [showDeniedModal, setShowDeniedModal] = useState(false);
+  const [showStartReview, setShowStartReview] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
   const [showMap, setShowMap] = useState(true);
   const [showSplash, setShowSplash] = useState(true);
+  const [hasAttemptedStart, setHasAttemptedStart] = useState(false);
+  const [readiness, setReadiness] = useState<TrackingPermissionsStatus | null>(null);
+
+  const refreshReadiness = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      const status = await checkTrackingReadiness();
+      setReadiness(status);
+    } catch {
+      // Ignore readiness check error
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshReadiness();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshReadiness();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [refreshReadiness]);
 
   const isMobileBrowserHttp =
     typeof window !== 'undefined' &&
@@ -288,43 +326,72 @@ export function DriverDashboard() {
     window.location.hostname !== '127.0.0.1';
 
   const { openLiveBuilder } = useRouteBuilderStore();
-  const { data: driver, isLoading } = useQuery<Driver>({
-    queryKey: ['driver-me'],
+  const { data: driver, isLoading } = useQuery<Driver | null>({
+    queryKey: ['driver-me', user?.id],
     queryFn: async () => {
+      if (isMobileRuntime() && user?.id) {
+        const view = await fetchDriverView(user.id, user.role);
+        return view?.driver ?? null;
+      }
       const res = await api.get('/drivers/me');
       return res.data;
     },
-    enabled: user?.role === 'driver',
+    enabled: user?.role === 'driver' || user?.role === 'bus_coordinator',
   });
 
   // ── Auto-resume active trip on app restart ──────────────────
   useEffect(() => {
-    if (driver) {
+    if (driver && user?.role === 'driver') {
       resumeTrip();
     }
-  }, [driver, resumeTrip]);
+  }, [driver, user?.role, resumeTrip]);
 
-  const handleStartPress = useCallback(async (busId: string) => {
-    if (!driver) return;
+  const handleStartPress = useCallback(async () => {
+    if (!driver || !driver.assigned_bus_id || isTracking) return;
+    setHasAttemptedStart(true);
 
-    try {
-      // Check/request permission — native Android dialog shows once, never again
-      let permStatus = await Geolocation.checkPermissions();
-      if (permStatus.location !== 'granted') {
-        permStatus = await Geolocation.requestPermissions();
-      }
-      if (permStatus.location !== 'granted') {
+    if (isNativeAndroid()) {
+      const fg = await requestForegroundAndNotifications();
+      setReadiness(fg);
+      if (!fg.fineLocation && !fg.coarseLocation) {
         setShowDeniedModal(true);
         return;
       }
-
-      // Start the trip immediately — GPS is acquired in the background by
-      // watchPosition inside tripStore. No getCurrentPosition needed, no timeout ever.
-      await startTrip(busId, driver.id);
-    } catch {
-      // Error is already toasted with detail by tripStore.startTrip
+      if (!fg.backgroundLocation) {
+        const bg = await requestBackgroundAlwaysPermission();
+        setReadiness(bg);
+      }
+    } else {
+      try {
+        let permStatus = await Geolocation.checkPermissions();
+        if (permStatus.location !== 'granted') {
+          permStatus = await Geolocation.requestPermissions();
+        }
+        if (permStatus.location !== 'granted') {
+          setShowDeniedModal(true);
+          return;
+        }
+      } catch {
+        // Proceed in browsers without Permissions API
+      }
     }
-  }, [driver, startTrip]);
+
+    setShowStartReview(true);
+  }, [driver, isTracking]);
+
+  const confirmStartTrip = useCallback(async () => {
+    if (!driver?.assigned_bus_id || isStarting) return;
+    try {
+      setIsStarting(true);
+      await startTrip(driver.assigned_bus_id, driver.id);
+      setShowStartReview(false);
+      void refreshReadiness();
+    } catch {
+      // The trip store reports API/GPS errors to the user.
+    } finally {
+      setIsStarting(false);
+    }
+  }, [driver, isStarting, startTrip, refreshReadiness]);
 
   const handleEndTrip = useCallback(async () => {
     try {
@@ -367,12 +434,46 @@ export function DriverDashboard() {
 
       {/* Live Route Builder */}
       <AnimatePresence>
-        <LiveRouteBuilder />
+        {user?.role === "bus_coordinator" && busAssigned && <LiveRouteBuilder uid={user.id} busId={busAssigned} />}
       </AnimatePresence>
 
       {/* GPS Denied Modal */}
       <AnimatePresence>
         {showDeniedModal && <GpsDeniedModal onClose={() => setShowDeniedModal(false)} />}
+      </AnimatePresence>
+
+      {/* Start Trip Review */}
+      <AnimatePresence>
+        {showStartReview && (
+          <div className="fixed inset-0 z-[800] flex items-end justify-center bg-[#1D2922]/55 backdrop-blur-sm">
+            <motion.div initial={{ opacity: 0, y: 30 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 30 }} className="w-full max-w-lg rounded-t-[28px] bg-[#FFFDF8] p-6 shadow-2xl" style={{ paddingBottom: 'max(24px, env(safe-area-inset-bottom))' }}>
+              <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-[#E7DFD0]" />
+              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#A9791C]">Pre-trip check</p>
+              <h2 className="mt-1 text-xl font-extrabold text-[#35433B]">Ready to start your trip?</h2>
+              <p className="mt-2 text-sm leading-relaxed text-[#817A6D]">Confirm that you are using your assigned bus and route. Your location will be shared with linked parents only while this trip is active.</p>
+              <div className="mt-4 space-y-2 rounded-2xl border border-[#E7DFD0] bg-white p-4">
+                <div className="flex items-center justify-between gap-3 text-sm"><span className="text-[#9B927F]">Assigned bus</span><strong className="max-w-[60%] truncate text-right text-[#35433B]">{driver?.assigned_bus_id ? 'Assignment loaded' : 'Not assigned'}</strong></div>
+                <div className="flex items-center justify-between gap-3 text-sm"><span className="text-[#9B927F]">Driver</span><strong className="text-right text-[#35433B]">{user?.full_name || 'Driver account'}</strong></div>
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span className="text-[#9B927F]">GPS permission</span>
+                  <strong className="text-right text-[#35433B]">
+                    {!isNativeAndroid()
+                      ? 'Location granted'
+                      : readiness?.fineLocation
+                        ? readiness?.backgroundLocation
+                          ? 'Precise • Allow all the time'
+                          : 'Precise (Foreground)'
+                        : 'Coarse / Required'}
+                  </strong>
+                </div>
+              </div>
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button type="button" onClick={() => setShowStartReview(false)} disabled={isStarting} className="rounded-xl border border-[#E7DFD0] bg-white py-3.5 text-sm font-bold text-[#6E6A5F] disabled:opacity-50">Cancel</button>
+                <button type="button" onClick={confirmStartTrip} disabled={isStarting || !driver?.assigned_bus_id} className="rounded-xl bg-[#35433B] py-3.5 text-sm font-bold text-white disabled:opacity-50">{isStarting ? 'Starting…' : 'Confirm & Start'}</button>
+              </div>
+            </motion.div>
+          </div>
+        )}
       </AnimatePresence>
 
       {/* End Trip Confirmation Modal */}
@@ -394,26 +495,119 @@ export function DriverDashboard() {
         <motion.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          className="bg-gradient-to-br from-brand-500 to-brand-700 rounded-2xl p-4 text-white relative overflow-hidden"
+          className="bg-gradient-to-br from-[#F7C948] to-[#F4A261] text-[#35433B] rounded-2xl p-4 text-[#35433B] relative overflow-hidden"
         >
           <div className="absolute -top-6 -right-6 w-24 h-24 bg-white/10 rounded-full" />
           <div className="relative flex items-center justify-between">
             <div>
-              <p className="text-white/70 text-xs font-medium">Welcome back,</p>
-              <h2 className="text-lg font-bold">{user?.full_name?.split(' ')[0]}</h2>
+              <p className="text-[#35433B]/65 text-xs font-medium">Welcome back,</p>
+              <h2 className="text-lg font-bold text-[#35433B]">{user?.full_name?.split(' ')[0]}</h2>
             </div>
             <div className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
               isTracking
                 ? 'bg-green-400/20 border-green-400/30 text-green-200'
-                : 'bg-white/10 border-white/20 text-white/70'
+                : 'bg-white/35 border-white/50 text-[#35433B]'
             }`}>
               {isTracking ? '● ON TRIP' : '● OFF DUTY'}
             </div>
           </div>
         </motion.div>
 
-        {busAssigned ? (
+        {busAssigned && <DriverBusTab />}
+        {user?.role === 'bus_coordinator' && busAssigned ? (
+          <>
+            <button onClick={() => openLiveBuilder(user.id, busAssigned)} className="w-full rounded-xl bg-[#35433B] py-4 font-bold text-white">
+              Open Live Route Builder
+            </button>
+          </>
+        ) : busAssigned ? (
           <div className="space-y-3">
+            {/* Interrupted Tracking Notice (after force-stop or process termination) */}
+            {interruptedTripDetected && (
+              <div className="rounded-2xl border border-[#F4A261] bg-[#FFF9ED] p-4 text-xs text-[#35433B] space-y-2 shadow-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-sm">
+                    <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+                    <span>Tracking Was Interrupted</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={dismissInterruptedNotice}
+                    className="text-[11px] font-semibold text-[#817A6D]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <p className="text-[#6E6A5F] leading-relaxed">
+                  YellowBird was closed or force-stopped while your trip was active. Reopening the app has resumed background tracking. Keep the trip notification active and avoid force-stopping Android apps during a route.
+                </p>
+              </div>
+            )}
+
+            {/* Background Location & Battery Readiness Card (only shown after clicking Start Trip or while active) */}
+            {(isTracking || hasAttemptedStart) && isNativeAndroid() && readiness && (!readiness.fineLocation || !readiness.backgroundLocation || !readiness.batteryOptimizationIgnored) && (
+              <div className="rounded-2xl border border-[#F7C948] bg-[#FFFDF7] p-4 text-xs text-[#35433B] space-y-3 shadow-sm">
+                <div className="flex items-center gap-2 font-bold text-sm">
+                  <ShieldCheck className="w-4 h-4 text-[#D49B24] shrink-0" />
+                  <span>Background GPS Setup</span>
+                </div>
+
+                {(!readiness.fineLocation || !readiness.backgroundLocation) && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#FFF9ED] p-3 border border-[#E7DFD0]">
+                    <div>
+                      <p className="font-bold text-[#35433B]">
+                        {!readiness.fineLocation ? 'Enable Precise Location' : 'Allow All The Time'}
+                      </p>
+                      <p className="text-[11px] text-[#817A6D] mt-0.5">
+                        Required so GPS continues when the screen is locked or app is minimized.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!readiness.fineLocation) {
+                          const next = await requestForegroundAndNotifications();
+                          setReadiness(next);
+                        } else {
+                          const next = await requestBackgroundAlwaysPermission();
+                          setReadiness(next);
+                          if (!next.backgroundLocation) {
+                            await openAndroidLocationSettings();
+                          }
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl bg-[#35433B] text-white font-bold text-[11px] shrink-0"
+                    >
+                      Enable
+                    </button>
+                  </div>
+                )}
+
+                {!readiness.batteryOptimizationIgnored && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#FFF9ED] p-3 border border-[#E7DFD0]">
+                    <div>
+                      <p className="font-bold text-[#35433B] flex items-center gap-1.5">
+                        <BatteryWarning className="w-3.5 h-3.5 text-[#D97706]" />
+                        Disable Battery Optimization
+                      </p>
+                      <p className="text-[11px] text-[#817A6D] mt-0.5">
+                        Set YellowBird battery usage to Unrestricted so Android does not pause GPS.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void openAndroidBatterySettings();
+                      }}
+                      className="px-3 py-2 rounded-xl bg-[#F4A261] text-[#35433B] font-bold text-[11px] shrink-0"
+                    >
+                      Settings
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Android Approximate Location Warning */}
             {isApproximateOnly && (
               <div className="bg-rose-50 dark:bg-rose-900/20 border border-rose-300 dark:border-rose-700 rounded-2xl p-4 text-xs text-rose-800 dark:text-rose-200 space-y-2.5 shadow-sm">
@@ -459,22 +653,53 @@ export function DriverDashboard() {
                 exit={{ opacity: 0, y: -8 }}
                 className={`rounded-2xl px-4 py-3.5 flex items-center gap-3 border text-sm font-medium ${
                   gpsStatus === 'active'   ? 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800 text-green-700 dark:text-green-400'
-                  : gpsStatus === 'acquiring' ? 'bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-400'
+                  : gpsStatus === 'acquiring' ? 'bg-[#F8F6F0] border-[#E7DFD0] text-[#35433B]'
                   : gpsStatus === 'error'  ? 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-700 dark:text-red-400'
                   : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
                 }`}
               >
                 {gpsStatus === 'active'    && <><CheckCircle2 className="w-5 h-5 shrink-0" /><span>GPS Active — Broadcasting live</span></>}
-                {gpsStatus === 'acquiring' && <><div className="w-5 h-5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin shrink-0" /><span>Acquiring GPS signal…</span></>}
+                {gpsStatus === 'acquiring' && <><div className="w-5 h-5 border-2 border-[#D49B24] border-t-transparent rounded-full animate-spin shrink-0" /><span>Acquiring GPS signal…</span></>}
                 {gpsStatus === 'error'     && <><AlertTriangle className="w-5 h-5 shrink-0" /><span>{gpsError || 'GPS error'}</span></>}
                 {gpsStatus === 'idle'      && <><Satellite className="w-5 h-5 shrink-0" /><span>Tap Start Trip to begin</span></>}
                 {isTracking && (
                   <div className="ml-auto flex items-center gap-1.5 text-xs shrink-0">
-                    {isWsConnected ? <><Wifi className="w-4 h-4" />Live</> : <><WifiOff className="w-4 h-4" />Reconnecting…</>}
+                    {!internetOnline ? (
+                      <><WifiOff className="w-4 h-4 text-[#D97706]" /><span>Offline ({queuedCount} queued)</span></>
+                    ) : queuedCount > 0 ? (
+                      <><Wifi className="w-4 h-4 text-[#D49B24]" /><span>Syncing ({queuedCount})</span></>
+                    ) : isWsConnected ? (
+                      <><Wifi className="w-4 h-4" /><span>Live</span></>
+                    ) : (
+                      <><WifiOff className="w-4 h-4" /><span>Reconnecting…</span></>
+                    )}
                   </div>
                 )}
               </motion.div>
             </AnimatePresence>
+
+            {/* Foreground Service & Heartbeat Bar during Active Trip */}
+            {isTracking && (
+              <div className="rounded-2xl border border-[#E7DFD0] bg-white px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#35433B]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Radio className={`w-4 h-4 shrink-0 ${bgServiceActive || !isNativeAndroid() ? 'text-green-600' : 'text-[#D97706]'}`} />
+                  <span className="truncate font-semibold">
+                    {bgServiceActive
+                      ? 'Background Service Active ("YellowBird – Bus Tracking Active")'
+                      : isNativeAndroid()
+                        ? 'Background Service Starting…'
+                        : 'Live Tracking Active'}
+                  </span>
+                </div>
+                <span className="text-[11px] text-[#817A6D] shrink-0">
+                  {lastHeartbeatAtMs
+                    ? `Heartbeat ${new Date(lastHeartbeatAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                    : queuedCount > 0
+                      ? `${queuedCount} buffered`
+                      : 'Monitoring'}
+                </span>
+              </div>
+            )}
 
             {/* Live Stats (only during trip) */}
             <AnimatePresence>
@@ -487,7 +712,7 @@ export function DriverDashboard() {
                 >
                   <div className="grid grid-cols-3 gap-2.5">
                     {[
-                      { label: 'Speed', value: gpsData ? `${Math.round(gpsData.speed)}` : '--', unit: 'km/h', icon: Gauge, color: 'text-blue-500 bg-blue-50 dark:bg-blue-900/20', sub: null },
+                      { label: 'Speed', value: gpsData ? `${Math.round(gpsData.speed)}` : '--', unit: 'km/h', icon: Gauge, color: 'text-[#35433B] bg-[#E9EFE6]', sub: null },
                       { label: 'Pings',  value: String(pingsCount), unit: '', icon: Activity, color: 'text-green-500 bg-green-50 dark:bg-green-900/20', sub: null },
                       {
                         label: 'Accuracy',
@@ -495,7 +720,7 @@ export function DriverDashboard() {
                         unit: 'm',
                         icon: Satellite,
                         color: gpsData && gpsData.accuracy <= 15 ? 'text-emerald-500 bg-emerald-50 dark:bg-emerald-900/20' : 'text-purple-500 bg-purple-50 dark:bg-purple-900/20',
-                        sub: gpsData ? (gpsData.accuracy <= 10 ? '🛰️ Pinpoint' : gpsData.accuracy <= 25 ? 'High' : 'Refining...') : null,
+                        sub: gpsData ? (gpsData.accuracy <= 10 ? 'Pinpoint' : gpsData.accuracy <= 25 ? 'High' : 'Refining...') : null,
                       },
                     ].map(({ label, value, unit, icon: Icon, color, sub }) => (
                       <div key={label} className="bg-white dark:bg-gray-900 rounded-2xl p-3 border border-gray-100 dark:border-gray-800 text-center">
@@ -590,28 +815,11 @@ export function DriverDashboard() {
               )}
             </AnimatePresence>
 
-            {/* Route Wizard Button (Only available during active trip) */}
-            <AnimatePresence>
-              {isTracking && (
-                <motion.button
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={openLiveBuilder}
-                  className="w-full py-4 rounded-2xl bg-gray-900 dark:bg-gray-800 text-white font-bold text-sm flex items-center justify-center gap-2 mt-3"
-                >
-                  <MapPin className="w-4 h-4 text-brand-500" />
-                  Manage Pickup Route
-                </motion.button>
-              )}
-            </AnimatePresence>
-
             {/* Start / End Trip Button */}
             {!isTracking ? (
               <motion.button
                 whileTap={{ scale: 0.97 }}
-                onClick={() => handleStartPress(busAssigned)}
+                onClick={handleStartPress}
                 disabled={isResuming}
                 className={`w-full py-5 rounded-2xl bg-gradient-to-r from-brand-500 to-brand-600 text-white font-bold text-lg shadow-xl shadow-brand-500/30 flex items-center justify-center gap-3 active:scale-[0.98] transition-transform ${isResuming ? 'opacity-50' : ''}`}
               >

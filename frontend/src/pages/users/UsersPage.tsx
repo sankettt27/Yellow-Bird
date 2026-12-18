@@ -26,7 +26,8 @@ const createUserSchema = z.object({
   email: z.string().min(1, 'Email or username is required'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
   phone: z.string().optional(),
-  role: z.enum(['super_admin', 'school_admin', 'driver', 'parent']),
+  coordinator_bus_id: z.string().optional(),
+  role: z.enum(['super_admin', 'school_admin', 'driver', 'parent', 'bus_coordinator']),
   is_active: z.boolean(),
 });
 
@@ -43,6 +44,7 @@ type EditUserForm = z.infer<typeof editUserSchema>;
 const ROLE_CONFIG: Record<string, { label: string; color: string; icon: React.ElementType }> = {
   super_admin: { label: 'Super Admin', color: 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300', icon: Shield },
   school_admin: { label: 'School Admin', color: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300', icon: Building2 },
+  bus_coordinator: { label: 'Bus Coordinator', color: 'bg-amber-100 text-amber-700', icon: Bus },
   driver: { label: 'Driver', color: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300', icon: Bus },
   parent: { label: 'Parent', color: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300', icon: GraduationCap },
 };
@@ -73,9 +75,25 @@ function UserAvatar({ user }: { user: UserType }) {
 // ─── Create User Modal ─────────────────────────────────────
 function CreateUserModal({ open, onClose, schoolId }: { open: boolean; onClose: () => void; schoolId: string | null }) {
   const queryClient = useQueryClient();
-  const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = useForm<CreateUserForm>({
+  const { register, handleSubmit, reset, watch, formState: { errors, isSubmitting } } = useForm<CreateUserForm>({
     resolver: zodResolver(createUserSchema),
     defaultValues: { role: 'driver', is_active: true },
+  });
+
+  const coordinator = watch('role') === 'bus_coordinator';
+  const { data: buses = [], isError: busError } = useQuery({
+    queryKey: ['coordinator-bus-options', schoolId],
+    enabled: open && coordinator,
+    queryFn: async () => {
+      const options: Array<{ id: string; bus_number: string }> = [];
+      let page = 1;
+      while (true) {
+        const { data } = await api.get('/buses', { params: { page, page_size: 100, school_id: schoolId } });
+        options.push(...data.items);
+        if (page >= data.total_pages) return options;
+        page++;
+      }
+    },
   });
 
   const createUser = useMutation({
@@ -171,10 +189,17 @@ function CreateUserModal({ open, onClose, schoolId }: { open: boolean; onClose: 
               >
                 <option value="school_admin">School Admin</option>
                 <option value="driver">Driver</option>
+                <option value="bus_coordinator">Bus Coordinator</option>
                 <option value="parent">Parent</option>
               </select>
             </div>
 
+            {coordinator && <label className="block text-sm">Assigned bus
+              <select required {...register('coordinator_bus_id')} className="mt-1 w-full rounded-xl border p-2">
+                <option value="">{busError ? 'Could not load buses' : 'Select a bus'}</option>
+                {buses.map(bus => <option key={bus.id} value={bus.id}>{bus.bus_number}</option>)}
+              </select>
+            </label>}
             <div className="flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-800 rounded-xl">
               <input type="checkbox" {...register('is_active')} id="is_active" className="w-4 h-4 accent-brand-500 rounded" defaultChecked />
               <label htmlFor="is_active" className="text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
@@ -418,6 +443,7 @@ export function UsersPage() {
             <option value="">All Roles</option>
             <option value="school_admin">School Admin</option>
             <option value="driver">Driver</option>
+                <option value="bus_coordinator">Bus Coordinator</option>
             <option value="parent">Parent</option>
             {currentUser?.role === ROLES.SUPER_ADMIN && <option value="super_admin">Super Admin</option>}
           </select>

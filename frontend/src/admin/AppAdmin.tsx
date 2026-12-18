@@ -46,7 +46,7 @@ const SIDEBAR_WIDTH = 260;
     if (userStr) {
       const user = JSON.parse(userStr);
       const role = user?.role;
-      if (role === 'driver' || role === 'parent') {
+      if (role === 'driver' || role === 'bus_coordinator' || role === 'parent') {
         localStorage.removeItem('access_token');
         localStorage.removeItem('user');
         sessionStorage.removeItem('access_token');
@@ -81,7 +81,7 @@ function AdminLayout() {
   }
 
   // Block driver/parent users — they should use the mobile app
-  if (user?.role === ROLES.DRIVER || user?.role === ROLES.PARENT) {
+  if (user?.role === ROLES.BUS_COORDINATOR || user?.role === ROLES.DRIVER || user?.role === ROLES.PARENT) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-surface dark:bg-gray-950 p-6">
         <div className="text-center max-w-sm">

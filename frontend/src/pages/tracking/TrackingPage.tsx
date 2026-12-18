@@ -16,6 +16,8 @@ import {
 import api from '@/lib/api';
 import type { LocationData, Bus, RouteStop } from '@/types';
 import { wsClient } from '@/lib/socket';
+import { subscribeAllRtdbBuses, type BusTelemetryStatus } from '@/lib/firebaseLive';
+import { useAuthStore } from '@/stores/authStore';
 
 // ─── Custom Bus Marker Icon ────────────────────────────────────
 function createBusIcon(speed: number, isSelected: boolean) {
@@ -112,6 +114,7 @@ function SpeedBadge({ speed }: { speed: number }) {
 // ─── Main Component ────────────────────────────────────────────
 export function TrackingPage() {
   const [locations, setLocations] = useState<Record<string, LocationData>>({});
+  const [rtdbTelemetry, setRtdbTelemetry] = useState<Record<string, BusTelemetryStatus>>({});
   const [locationHistory, setLocationHistory] = useState<Record<string, [number, number][]>>({});
   const [selectedBusId, setSelectedBusId] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
@@ -222,6 +225,49 @@ export function TrackingPage() {
 
     return () => {
       wsClient.disconnect();
+    };
+  }, []);
+
+  // Subscribe to Firebase Realtime Database live fleet stream (from Firebase APK Drivers)
+  useEffect(() => {
+    let unsubRtdb: (() => void) | null = null;
+    let cancelled = false;
+
+    const connectFirebaseFleet = async () => {
+      await useAuthStore.getState().syncFirebaseSession();
+      if (cancelled) return;
+      unsubRtdb = subscribeAllRtdbBuses((rtdbLocs, telemetry) => {
+        setRtdbTelemetry(telemetry);
+        setLocations((prev) => {
+          const next = { ...prev };
+          for (const [id, loc] of Object.entries(rtdbLocs)) {
+            next[id] = loc;
+          }
+          return next;
+        });
+        if (Object.keys(rtdbLocs).length > 0) {
+          setIsConnected(true);
+          setLastRefresh(new Date());
+          setUpdateCount((c) => c + 1);
+          setLocationHistory((prev) => {
+            const next = { ...prev };
+            for (const [id, loc] of Object.entries(rtdbLocs)) {
+              const old = next[id] || [];
+              const last = old[old.length - 1];
+              if (!last || last[0] !== loc.latitude || last[1] !== loc.longitude) {
+                next[id] = [...old.slice(-19), [loc.latitude, loc.longitude]];
+              }
+            }
+            return next;
+          });
+        }
+      });
+    };
+
+    void connectFirebaseFleet();
+    return () => {
+      cancelled = true;
+      unsubRtdb?.();
     };
   }, []);
 
@@ -345,10 +391,36 @@ export function TrackingPage() {
 
                       <div className="flex items-center justify-between">
                         <SpeedBadge speed={loc.speed} />
-                        <span className="flex items-center gap-1 text-[10px] text-green-500 font-semibold">
-                          <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
-                          LIVE
-                        </span>
+                        {(() => {
+                          const hb = rtdbTelemetry[busId];
+                          if (!hb || hb.health === 'live') {
+                            return (
+                              <span className="flex items-center gap-1 text-[10px] text-green-500 font-semibold">
+                                <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
+                                LIVE
+                              </span>
+                            );
+                          }
+                          if (hb.health === 'offline') {
+                            return (
+                              <span className="text-[10px] text-amber-600 font-semibold">
+                                OFFLINE{hb.queuedCount > 0 ? ` (${hb.queuedCount})` : ''}
+                              </span>
+                            );
+                          }
+                          if (hb.health === 'gps_lost') {
+                            return (
+                              <span className="text-[10px] text-amber-600 font-semibold">
+                                GPS LOST
+                              </span>
+                            );
+                          }
+                          return (
+                            <span className="text-[10px] text-red-500 font-semibold">
+                              INTERRUPTED
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       <div className="mt-2 flex items-center gap-1 text-[10px] text-gray-400">

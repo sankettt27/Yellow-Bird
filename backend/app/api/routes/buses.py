@@ -8,11 +8,12 @@ from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
 from app.core.database import get_db
+from app.models.route import Route
 from app.models.bus import Bus
 from app.models.user import User
 from app.models.enums import UserRole
 from app.schemas import BusCreate, BusUpdate, BusResponse, PaginatedResponse
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_school_admin
 
 router = APIRouter(prefix="/buses", tags=["Buses"])
 
@@ -75,7 +76,10 @@ async def get_bus(bus_id: str, db: AsyncSession = Depends(get_db), _: User = Dep
 
 
 @router.post("", response_model=BusResponse, status_code=201)
-async def create_bus(data: BusCreate, db: AsyncSession = Depends(get_db), _: User = Depends(get_current_user)):
+async def create_bus(data: BusCreate, db: AsyncSession = Depends(get_db), admin: User = Depends(require_school_admin)):
+    if admin.role == UserRole.SCHOOL_ADMIN and data.school_id != admin.school_id:
+        raise HTTPException(403, "Access denied")
+    await validate_route(db, data.assigned_route_id, data.school_id)
     bus = Bus(**data.model_dump())
     db.add(bus)
     try:
@@ -91,11 +95,14 @@ async def create_bus(data: BusCreate, db: AsyncSession = Depends(get_db), _: Use
 
 
 @router.patch("/{bus_id}", response_model=BusResponse)
-async def update_bus(bus_id: str, data: BusUpdate, db: AsyncSession = Depends(get_db), _: User = Depends(get_current_user)):
+async def update_bus(bus_id: str, data: BusUpdate, db: AsyncSession = Depends(get_db), admin: User = Depends(require_school_admin)):
     result = await db.execute(select(Bus).where(Bus.id == bus_id))
     bus = result.scalar_one_or_none()
     if not bus:
         raise HTTPException(status_code=404, detail="Bus not found")
+    if admin.role == UserRole.SCHOOL_ADMIN and bus.school_id != admin.school_id:
+        raise HTTPException(403, "Access denied")
+    await validate_route(db, data.assigned_route_id, bus.school_id)
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(bus, key, value)
     try:
@@ -111,9 +118,18 @@ async def update_bus(bus_id: str, data: BusUpdate, db: AsyncSession = Depends(ge
 
 
 @router.delete("/{bus_id}", status_code=204)
-async def delete_bus(bus_id: str, db: AsyncSession = Depends(get_db), _: User = Depends(get_current_user)):
+async def delete_bus(bus_id: str, db: AsyncSession = Depends(get_db), admin: User = Depends(require_school_admin)):
     result = await db.execute(select(Bus).where(Bus.id == bus_id))
     bus = result.scalar_one_or_none()
     if not bus:
         raise HTTPException(status_code=404, detail="Bus not found")
+    if admin.role == UserRole.SCHOOL_ADMIN and bus.school_id != admin.school_id:
+        raise HTTPException(403, "Access denied")
     await db.delete(bus)
+
+
+async def validate_route(db, route_id, school_id):
+    if route_id:
+        route = await db.get(Route, route_id)
+        if not route or not route.is_active or route.school_id != school_id:
+            raise HTTPException(400, "Invalid route assignment")

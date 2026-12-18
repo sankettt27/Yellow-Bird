@@ -11,6 +11,8 @@ from app.core.database import get_db
 from app.core.security import hash_password
 from app.models.user import User
 from app.models.driver import Driver
+from app.models.bus import Bus
+from app.models.coordinator import CoordinatorAssignment
 from app.models.parent import Parent
 from app.models.enums import UserRole
 from app.schemas import UserCreate, UserUpdate, UserResponse, PaginatedResponse
@@ -89,6 +91,14 @@ async def create_user(
             )
         data = data.model_copy(update={"school_id": current_user.school_id})
 
+    if data.role == UserRole.BUS_COORDINATOR:
+        bus = await db.get(Bus, data.coordinator_bus_id) if data.coordinator_bus_id else None
+        if not bus or (data.school_id and bus.school_id != data.school_id) or (
+            current_user.role == UserRole.SCHOOL_ADMIN and bus.school_id != current_user.school_id
+        ):
+            raise HTTPException(status_code=400, detail="Select a bus belonging to this school")
+        data = data.model_copy(update={"school_id": bus.school_id})
+
     # Check for duplicate email
     existing = await db.execute(select(User).where(User.email == data.email))
     if existing.scalar_one_or_none():
@@ -110,7 +120,9 @@ async def create_user(
     await db.flush()
 
     # Auto-create linked profile
-    if data.role == UserRole.DRIVER:
+    if data.role == UserRole.BUS_COORDINATOR:
+        db.add(CoordinatorAssignment(user_id=user.id, bus_id=data.coordinator_bus_id))
+    elif data.role == UserRole.DRIVER:
         db.add(Driver(user_id=user.id))
     elif data.role == UserRole.PARENT:
         db.add(Parent(user_id=user.id))

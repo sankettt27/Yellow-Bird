@@ -40,6 +40,7 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
+    coordinator_bus_id: str | None = None
     password: str = Field(..., min_length=6)
 
 
