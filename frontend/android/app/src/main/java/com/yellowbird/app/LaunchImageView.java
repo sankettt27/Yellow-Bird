@@ -8,7 +8,7 @@ import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.widget.ImageView;
 
-/** Fits the original artwork and continues its bottom edge into the lower gap. */
+/** Fits the artwork while allocating more room to the lower whitespace. */
 public class LaunchImageView extends ImageView {
     private final Paint edgePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
@@ -28,6 +28,21 @@ public class LaunchImageView extends ImageView {
         options.inScaled = false;
         setImageBitmap(android.graphics.BitmapFactory.decodeResource(
             getResources(), R.drawable.splash_screen, options));
+        setScaleType(ScaleType.MATRIX);
+    }
+
+    @Override
+    protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (getDrawable() == null || width <= 0 || height <= 0) return;
+        float scale = Math.min(width / (float) getDrawable().getIntrinsicWidth(),
+            height / (float) getDrawable().getIntrinsicHeight());
+        float imageHeight = getDrawable().getIntrinsicHeight() * scale;
+        float verticalOffset = (height - imageHeight) * 0.70f;
+        android.graphics.Matrix matrix = new android.graphics.Matrix();
+        matrix.setScale(scale, scale);
+        matrix.postTranslate((width - getDrawable().getIntrinsicWidth() * scale) / 2f, verticalOffset);
+        setImageMatrix(matrix);
     }
 
     @Override
@@ -40,9 +55,8 @@ public class LaunchImageView extends ImageView {
         bounds.offset(getPaddingLeft(), getPaddingTop());
         if (bounds.bottom >= getHeight()) return;
         android.graphics.Bitmap bitmap = drawable.getBitmap();
-        // Repeat only the final pixel row; never resize the emblem or typography.
-        Rect edge = new Rect(0, bitmap.getHeight() - 1, bitmap.getWidth(), bitmap.getHeight());
-        RectF extension = new RectF(bounds.left, bounds.bottom, bounds.right, getHeight());
-        canvas.drawBitmap(bitmap, edge, extension, edgePaint);
+        // Fill the remaining bottom gap with white, preserving the supplied artwork.
+        canvas.drawColor(android.graphics.Color.WHITE);
+        super.onDraw(canvas);
     }
 }
