@@ -3,6 +3,7 @@ Users management routes — CRUD for admin user management.
 Accessible by SUPER_ADMIN (all users) and SCHOOL_ADMIN (own school users).
 """
 
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
@@ -19,6 +20,7 @@ from app.schemas import UserCreate, UserUpdate, UserResponse, PaginatedResponse
 from app.api.deps import get_current_user, require_school_admin
 
 router = APIRouter(prefix="/users", tags=["Users"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("", response_model=PaginatedResponse)
@@ -117,7 +119,13 @@ async def create_user(
         is_active=data.is_active,
     )
     db.add(user)
-    await db.flush()
+    try:
+        await db.flush()
+    except Exception as exc:
+        logger.exception("Failed to create user %s with role %s", data.email, data.role)
+        if data.role == UserRole.BUS_COORDINATOR:
+            raise HTTPException(status_code=500, detail=f"Coordinator database setup failed: {type(exc).__name__}") from exc
+        raise
 
     # Auto-create linked profile
     if data.role == UserRole.BUS_COORDINATOR:
@@ -127,7 +135,13 @@ async def create_user(
     elif data.role == UserRole.PARENT:
         db.add(Parent(user_id=user.id))
 
-    await db.flush()
+    try:
+        await db.flush()
+    except Exception as exc:
+        logger.exception("Failed to create linked profile for %s", data.email)
+        if data.role == UserRole.BUS_COORDINATOR:
+            raise HTTPException(status_code=500, detail=f"Coordinator assignment setup failed: {type(exc).__name__}") from exc
+        raise
     return UserResponse.model_validate(user)
 
 
