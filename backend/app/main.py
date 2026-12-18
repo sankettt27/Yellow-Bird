@@ -9,9 +9,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from app.core.config import get_settings
-from app.core.database import create_tables
+from app.core.database import create_tables, engine
 from app.core.firebase_sync import register_firebase_sync_hooks, schedule_firebase_sync
 from app.api.routes import route_reviews, auth, schools, buses, dashboard, tracking, users, drivers, students, routes, parents, driver_routes, notifications, reports, settings as admin_settings
 
@@ -29,6 +30,13 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Startup and shutdown events."""
     logger.info("🚀 Starting YellowBird API...")
+    # PostgreSQL enum values must be committed before SQLAlchemy can insert them.
+    # Run this independently of the hosting provider's migration command so the
+    # coordinator role is always available before the first request arrives.
+    if engine.dialect.name == "postgresql":
+        async with engine.connect() as conn:
+            admin_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'BUS_COORDINATOR'"))
     await create_tables()
     logger.info("✅ Database tables created / verified")
 
