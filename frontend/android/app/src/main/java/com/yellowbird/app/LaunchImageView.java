@@ -14,6 +14,20 @@ public class LaunchImageView extends ImageView {
 
     public LaunchImageView(Context context) {
         super(context);
+        android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeResource(getResources(), R.drawable.splash_screen, options);
+        int width = getResources().getDisplayMetrics().widthPixels;
+        int height = getResources().getDisplayMetrics().heightPixels;
+        options.inSampleSize = 1;
+        while (options.outWidth / (options.inSampleSize * 2) >= width
+                && options.outHeight / (options.inSampleSize * 2) >= height) {
+            options.inSampleSize *= 2;
+        }
+        options.inJustDecodeBounds = false;
+        options.inScaled = false;
+        setImageBitmap(android.graphics.BitmapFactory.decodeResource(
+            getResources(), R.drawable.splash_screen, options));
     }
 
     @Override

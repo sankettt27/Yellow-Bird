@@ -47,7 +47,7 @@ public class MainActivity extends BridgeActivity {
             launchShown = true;
             launchImage = new LaunchImageView(this);
             launchImage.setBackgroundColor(android.graphics.Color.WHITE);
-            launchImage.setImageResource(R.drawable.splash_screen);
+
             launchImage.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
             addContentView(launchImage, new android.view.ViewGroup.LayoutParams(-1, -1));
         }
