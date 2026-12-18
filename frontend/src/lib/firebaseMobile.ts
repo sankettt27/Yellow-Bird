@@ -7,6 +7,7 @@
 import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithCustomToken,
   signOut,
 } from 'firebase/auth';
 import {
@@ -145,8 +146,9 @@ export async function firebaseMobileLogin(
   email: string,
   password: string
 ): Promise<{ token: string; user: User }> {
+  const normalizedEmail = email.trim();
   try {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
     const uid = cred.user.uid;
     const snap = await getDoc(doc(db, 'users', uid));
 
@@ -167,8 +169,33 @@ export async function firebaseMobileLogin(
 
     const token = await cred.user.getIdToken();
     return { token, user };
-  } catch (err: any) {
-    throw new Error(mapFirebaseAuthError(err));
+  } catch (firebaseError: any) {
+    // Admin-created coordinator accounts originate in PostgreSQL. If the
+    // Firebase Auth mirror has not finished yet, authenticate through the API,
+    // then bridge the session into Firebase with a custom token.
+    try {
+      const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
+      const apiOrigin = import.meta.env.PROD
+        ? (configuredApiUrl?.startsWith('http') ? configuredApiUrl : 'https://yellow-bird.onrender.com')
+        : (configuredApiUrl || '');
+      const response = await fetch(`${apiOrigin}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail, password }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.firebase_token || !payload.user) {
+        throw new Error(payload.detail || 'Coordinator account is not ready yet.');
+      }
+      await signOut(auth).catch(() => {});
+      const bridged = await signInWithCustomToken(auth, payload.firebase_token);
+      const snap = await getDoc(doc(db, 'users', bridged.user.uid));
+      const user = snap.exists() ? docToUser(bridged.user.uid, snap.data()) : payload.user as User;
+      const token = await bridged.user.getIdToken();
+      return { token, user };
+    } catch (bridgeError: any) {
+      throw new Error(bridgeError?.message || mapFirebaseAuthError(firebaseError));
+    }
   }
 }
 

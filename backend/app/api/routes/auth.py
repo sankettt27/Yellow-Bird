@@ -47,9 +47,6 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
             detail="Account is deactivated. Contact your administrator.",
         )
 
-    if user.role == UserRole.BUS_COORDINATOR:
-        raise HTTPException(status_code=403, detail="Use the mobile coordinator login")
-
     user.last_login = datetime.now(timezone.utc)
 
     token_data = {"sub": user.id, "role": user.role.value}
