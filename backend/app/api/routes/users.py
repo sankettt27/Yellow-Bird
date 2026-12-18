@@ -18,6 +18,7 @@ from app.models.parent import Parent
 from app.models.enums import UserRole
 from app.schemas import UserCreate, UserUpdate, UserResponse, PaginatedResponse
 from app.api.deps import get_current_user, require_school_admin
+from app.core.firebase_sync import sync_all_to_firebase
 
 router = APIRouter(prefix="/users", tags=["Users"])
 logger = logging.getLogger(__name__)
@@ -142,6 +143,13 @@ async def create_user(
         if data.role == UserRole.BUS_COORDINATOR:
             raise HTTPException(status_code=500, detail=f"Coordinator assignment setup failed: {type(exc).__name__}") from exc
         raise
+    if data.role == UserRole.BUS_COORDINATOR:
+        try:
+            # Do not make the coordinator wait for the debounced background
+            # sync; the mobile profile must exist before the first login.
+            await sync_all_to_firebase(db)
+        except Exception:
+            logger.exception("Immediate Firebase coordinator mirror failed for %s", data.email)
     return UserResponse.model_validate(user)
 
 
