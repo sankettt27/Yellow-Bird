@@ -11,7 +11,10 @@ import { useAuthStore } from '@/stores/authStore';
  * - In native APK: uses VITE_API_URL env var (set to your localtunnel/server URL)
  */
 const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-const rawApiUrl = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? 'https://yellow-bird.onrender.com' : '');
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
+const rawApiUrl = import.meta.env.PROD
+  ? (configuredApiUrl?.startsWith('http') ? configuredApiUrl : 'https://yellow-bird.onrender.com')
+  : (configuredApiUrl || '');
 
 const WS_BASE_URL = rawApiUrl
   ? rawApiUrl.replace(/^http/, 'ws').replace(/\/$/, '') + '/api/v1'
