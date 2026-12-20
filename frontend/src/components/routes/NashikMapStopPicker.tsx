@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { MapContainer, Marker, Polyline, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Loader2, MapPin, Search, X } from 'lucide-react';
+import { Layers, Loader2, MapPin, Search, X } from 'lucide-react';
 import {
   CURATED_NASHIK_LANDMARKS,
+  getNearbyNashikLandmarks,
   type NashikLandmarkSuggestion,
   reverseLookupLandmark,
   searchNashikLandmarks,
@@ -16,6 +17,26 @@ export interface ManualStopDraft {
   latitude: number;
   longitude: number;
 }
+
+type MapLayerMode = 'streets' | 'satellite' | 'osm';
+
+const TILE_URLS: Record<MapLayerMode, { label: string; url: string; attribution: string }> = {
+  streets: {
+    label: 'Streets',
+    url: 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    attribution: '&copy; Google Maps',
+  },
+  satellite: {
+    label: 'Satellite',
+    url: 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    attribution: '&copy; Google Hybrid',
+  },
+  osm: {
+    label: 'OSM',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+  },
+};
 
 interface NashikMapStopPickerProps {
   latitude: number;
@@ -37,6 +58,16 @@ function createPinIcon(label?: string, isSelected = false) {
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
     html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};color:#fff;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${isSelected ? 12 : 11}px;">${label ?? '●'}</div>`,
+  });
+}
+
+function createLandmarkLabelIcon(name: string) {
+  const safe = name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return L.divIcon({
+    className: '',
+    iconSize: [130, 22],
+    iconAnchor: [65, 11],
+    html: `<div style="background:rgba(255,255,255,0.95);color:#111827;border:1px solid #f59e0b;border-radius:9999px;padding:1px 7px;font-size:10px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:130px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,0.18);cursor:pointer;">${safe}</div>`,
   });
 }
 
@@ -74,8 +105,9 @@ export function NashikMapStopPicker({
   onSelectPoint,
 }: NashikMapStopPickerProps) {
   const [query, setQuery] = useState('');
+  const [layerMode, setLayerMode] = useState<MapLayerMode>('streets');
   const [suggestions, setSuggestions] = useState<NashikLandmarkSuggestion[]>(
-    CURATED_NASHIK_LANDMARKS.slice(0, 8)
+    CURATED_NASHIK_LANDMARKS.slice(0, 10)
   );
   const [showDropdown, setShowDropdown] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
@@ -129,6 +161,8 @@ export function NashikMapStopPicker({
   const polylinePoints = existingStops.map(
     (s) => [s.latitude, s.longitude] as [number, number]
   );
+  const nearbySpots = getNearbyNashikLandmarks(latitude, longitude, 10);
+  const tileConfig = TILE_URLS[layerMode];
 
   return (
     <div className="space-y-2">
@@ -190,15 +224,22 @@ export function NashikMapStopPicker({
           zoom={14}
           style={{ width: '100%', height: '100%' }}
         >
-          <TileLayer
-            attribution="&copy; OpenStreetMap contributors"
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          />
+          <TileLayer key={layerMode} attribution={tileConfig.attribution} url={tileConfig.url} />
           <MapCameraSync latitude={latitude} longitude={longitude} />
           <MapClickListener onClick={handleMapClick} />
           {polylinePoints.length >= 2 && (
             <Polyline positions={polylinePoints} color="#d97706" weight={4} opacity={0.8} />
           )}
+          {nearbySpots.map((spot) => (
+            <Marker
+              key={`spot-${spot.name}`}
+              position={[spot.latitude, spot.longitude]}
+              icon={createLandmarkLabelIcon(spot.name)}
+              eventHandlers={{
+                click: () => handlePickSuggestion(spot),
+              }}
+            />
+          ))}
           {existingStops.map((stop, idx) => (
             <Marker
               key={stop.id}
@@ -211,10 +252,43 @@ export function NashikMapStopPicker({
             icon={createPinIcon('+', true)}
           />
         </MapContainer>
+
+        <div className="absolute top-2 right-2 z-[500] flex items-center gap-1 bg-white/95 dark:bg-gray-900/95 p-1 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm">
+          <Layers className="w-3.5 h-3.5 text-amber-600 ml-1" />
+          {(['streets', 'satellite', 'osm'] as MapLayerMode[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setLayerMode(mode)}
+              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                layerMode === mode
+                  ? 'bg-gray-900 text-white dark:bg-brand-500'
+                  : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              {TILE_URLS[mode].label}
+            </button>
+          ))}
+        </div>
+
         <div className="pointer-events-none absolute bottom-2 left-2 z-[500] px-2.5 py-1 rounded-lg bg-white/95 dark:bg-gray-900/95 text-[11px] font-mono text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 shadow-sm">
           Pin: {latitude.toFixed(5)}, {longitude.toFixed(5)}
           {isReverseGeocoding ? ' • Finding landmark...' : ''}
         </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <span className="text-[11px] font-semibold text-gray-500 shrink-0">Nearby Nashik spots:</span>
+        {nearbySpots.slice(0, 5).map((spot) => (
+          <button
+            key={`chip-${spot.name}`}
+            type="button"
+            onClick={() => handlePickSuggestion(spot)}
+            className="shrink-0 px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-semibold transition-colors"
+          >
+            {spot.name}
+          </button>
+        ))}
       </div>
     </div>
   );
