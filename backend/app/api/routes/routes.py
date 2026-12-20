@@ -8,15 +8,18 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.geocoding import reverse_geocode, search_nashik_landmarks
 from app.models.route import Route, BusStop, RouteStop
 from app.models.user import User
-from app.models.enums import UserRole
+from app.models.enums import UserRole, RouteStatus
 from app.schemas import (
+    AdminRouteWithStopsCreate,
     RouteCreate, RouteUpdate, RouteResponse,
     BusStopCreate, BusStopUpdate, BusStopResponse,
     RouteStopCreate, RouteStopResponse, PaginatedResponse
 )
 from app.api.deps import get_current_user, require_school_admin
+from app.api.routes.driver_routes import _calculate_and_store_route
 
 router = APIRouter(prefix="/routes", tags=["Routes & Bus Stops"])
 
@@ -72,6 +75,74 @@ async def create_route(
     db.add(route)
     await db.flush()
     return RouteResponse.model_validate(route)
+
+
+@router.post("/with-stops", response_model=RouteResponse, status_code=status.HTTP_201_CREATED)
+async def create_route_with_stops(
+    data: AdminRouteWithStopsCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_school_admin),
+):
+    """Create an active route with ordered manual stops configured in the Admin portal."""
+    school_id = (
+        current_user.school_id
+        if current_user.role == UserRole.SCHOOL_ADMIN
+        else (data.school_id or current_user.school_id)
+    )
+    if not school_id:
+        raise HTTPException(status_code=400, detail="School ID is required to create a route")
+
+    route = Route(
+        name=data.name.strip(),
+        description=data.description,
+        estimated_duration_mins=data.estimated_duration_mins,
+        estimated_distance_km=data.estimated_distance_km,
+        school_id=school_id,
+        created_by=current_user.id,
+        status=RouteStatus.ACTIVE,
+        is_active=True,
+        version=1,
+    )
+    db.add(route)
+    await db.flush()
+
+    for sequence, point in enumerate(data.stops, start=1):
+        stop = BusStop(
+            name=point.name.strip(),
+            latitude=point.latitude,
+            longitude=point.longitude,
+            address=point.address,
+            school_id=school_id,
+            created_by=current_user.id,
+        )
+        db.add(stop)
+        await db.flush()
+        db.add(RouteStop(route=route, stop=stop, sequence_order=sequence))
+
+    await db.flush()
+    await _calculate_and_store_route(db, route)
+    await db.commit()
+    await db.refresh(route)
+    return RouteResponse.model_validate(route)
+
+
+@router.get("/landmarks/search")
+async def search_landmarks(
+    q: str = Query(..., min_length=1, max_length=120),
+    current_user: User = Depends(get_current_user),
+):
+    """Search landmarks with Nashik City & District priority bounding."""
+    return await search_nashik_landmarks(q)
+
+
+@router.get("/landmarks/reverse")
+async def reverse_landmark_lookup(
+    lat: float = Query(..., ge=-90, le=90),
+    lng: float = Query(..., ge=-180, le=180),
+    current_user: User = Depends(get_current_user),
+):
+    """Suggest the nearest landmark/locality name for manual map coordinates."""
+    return await reverse_geocode(lat, lng)
 
 
 @router.patch("/{route_id}", response_model=RouteResponse)

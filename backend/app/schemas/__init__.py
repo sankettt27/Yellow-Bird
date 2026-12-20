@@ -273,6 +273,18 @@ class RouteCreate(RouteBase):
     school_id: str
 
 
+class AdminManualStopInput(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    address: str | None = None
+
+
+class AdminRouteWithStopsCreate(RouteBase):
+    school_id: str | None = None
+    stops: list[AdminManualStopInput] = Field(..., min_length=1)
+
+
 class RouteUpdate(BaseModel):
     name: str | None = None
     description: str | None = None

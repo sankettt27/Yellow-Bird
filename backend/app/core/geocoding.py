@@ -181,3 +181,77 @@ def _fallback_result(lat: float, lng: float) -> dict:
         "display_name": f"Location ({lat:.6f}, {lng:.6f})",
         "name": f"Pickup Point ({lat:.4f}, {lng:.4f})",
     }
+
+
+NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+
+
+async def search_nashik_landmarks(query: str) -> list[dict]:
+    """Forward-geocode landmarks with Nashik City & District bounding priority."""
+    clean = (query or "").strip()
+    if not clean:
+        return []
+
+    params = {
+        "q": f"{clean}, Nashik, Maharashtra, India",
+        "format": "jsonv2",
+        "addressdetails": 1,
+        "limit": 8,
+        "countrycodes": "in",
+        "viewbox": "73.25,20.75,74.85,19.45",
+        "bounded": 0,
+        "accept-language": "en",
+    }
+    headers = {"User-Agent": USER_AGENT}
+    raw_items: list = []
+
+    try:
+        if HAS_HTTPX:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.get(NOMINATIM_SEARCH_URL, params=params, headers=headers)
+                resp.raise_for_status()
+                raw_items = resp.json()
+        else:
+            import json
+            import urllib.request
+
+            qs = "&".join(f"{k}={quote(str(v))}" for k, v in params.items())
+            req = urllib.request.Request(f"{NOMINATIM_SEARCH_URL}?{qs}", headers=headers)
+
+            def _fetch():
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    return json.loads(resp.read().decode())
+
+            loop = asyncio.get_event_loop()
+            raw_items = await loop.run_in_executor(None, _fetch)
+    except Exception as exc:
+        logger.warning("Nashik landmark search failed for %r: %s", clean, exc)
+        return []
+
+    results: list[dict] = []
+    if isinstance(raw_items, list):
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                lat = float(item.get("lat"))
+                lng = float(item.get("lon"))
+            except (TypeError, ValueError):
+                continue
+            display = str(item.get("display_name") or "")
+            raw_name = str(item.get("name") or "").strip()
+            name = raw_name or (display.split(",")[0].strip() if display else "")
+            if not name:
+                continue
+            is_nashik = (19.45 <= lat <= 20.85 and 73.25 <= lng <= 74.95) or ("nashik" in display.lower())
+            subtitle = ", ".join(p.strip() for p in display.split(",") if p.strip() and p.strip() != name)[:120]
+            results.append({
+                "name": name,
+                "subtitle": subtitle or ("Nashik District, Maharashtra" if is_nashik else "Maharashtra, India"),
+                "latitude": lat,
+                "longitude": lng,
+                "is_nashik_priority": is_nashik,
+            })
+
+    results.sort(key=lambda r: (0 if r["is_nashik_priority"] else 1))
+    return results
