@@ -27,13 +27,14 @@ const createUserSchema = z.object({
   password: z.string().min(6, 'Password must be at least 6 characters'),
   phone: z.string().optional(),
   coordinator_bus_id: z.string().optional(),
-  role: z.enum(['super_admin', 'school_admin', 'driver', 'parent', 'bus_coordinator']),
+  role: z.enum(['super_admin', 'school_admin', 'driver', 'student', 'staff', 'parent', 'bus_coordinator']),
   is_active: z.boolean(),
 });
 
 const editUserSchema = z.object({
   full_name: z.string().min(2, 'Name must be at least 2 characters'),
   phone: z.string().optional(),
+  role: z.enum(['super_admin', 'school_admin', 'driver', 'student', 'staff', 'parent', 'bus_coordinator']).optional(),
   is_active: z.boolean(),
 });
 
@@ -46,7 +47,9 @@ const ROLE_CONFIG: Record<string, { label: string; color: string; icon: React.El
   school_admin: { label: 'School Admin', color: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300', icon: Building2 },
   bus_coordinator: { label: 'Bus Coordinator', color: 'bg-amber-100 text-amber-700', icon: Bus },
   driver: { label: 'Driver', color: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300', icon: Bus },
-  parent: { label: 'Parent', color: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300', icon: GraduationCap },
+  student: { label: 'Student', color: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300', icon: GraduationCap },
+  staff: { label: 'Staff', color: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300', icon: UserCheck },
+  parent: { label: 'Parent (Legacy)', color: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300', icon: GraduationCap },
 };
 
 function RoleBadge({ role }: { role: string }) {
@@ -196,7 +199,8 @@ function CreateUserModal({ open, onClose, schoolId }: { open: boolean; onClose: 
                 <option value="school_admin">School Admin</option>
                 <option value="driver">Driver</option>
                 <option value="bus_coordinator">Bus Coordinator</option>
-                <option value="parent">Parent</option>
+                <option value="student">Student</option>
+                <option value="staff">Staff</option>
               </select>
             </div>
 
@@ -235,9 +239,10 @@ function CreateUserModal({ open, onClose, schoolId }: { open: boolean; onClose: 
 // ─── Edit User Modal ───────────────────────────────────────
 function EditUserModal({ user, onClose }: { user: UserType; onClose: () => void }) {
   const queryClient = useQueryClient();
+  const isRiderRole = user.role === 'student' || user.role === 'staff' || user.role === 'parent';
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<EditUserForm>({
     resolver: zodResolver(editUserSchema),
-    defaultValues: { full_name: user.full_name, phone: user.phone ?? '', is_active: user.is_active },
+    defaultValues: { full_name: user.full_name, phone: user.phone ?? '', role: user.role, is_active: user.is_active },
   });
 
   const updateUser = useMutation({
@@ -301,13 +306,24 @@ function EditUserModal({ user, onClose }: { user: UserType; onClose: () => void 
               />
             </div>
 
-            {/* Role display (read-only) */}
+            {/* Role selection (rider accounts can transition Parent <-> Student / Staff) */}
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">Role</label>
-              <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
-                <RoleBadge role={user.role} />
-                <span className="text-xs text-gray-400">(cannot be changed)</span>
-              </div>
+              {isRiderRole ? (
+                <select
+                  {...register('role')}
+                  className="w-full px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-all"
+                >
+                  <option value="student">Student</option>
+                  <option value="staff">Staff</option>
+                  {user.role === 'parent' && <option value="parent">Parent (Legacy)</option>}
+                </select>
+              ) : (
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
+                  <RoleBadge role={user.role} />
+                  <span className="text-xs text-gray-400">(cannot be changed)</span>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-800 rounded-xl">
@@ -412,7 +428,7 @@ export function UsersPage() {
           { label: 'Total Users', value: total, color: 'text-brand-600 bg-brand-50 dark:bg-brand-900/20' },
           { label: 'Admins', value: users.filter(u => u.role.includes('admin')).length, color: 'text-purple-600 bg-purple-50 dark:bg-purple-900/20' },
           { label: 'Drivers', value: users.filter(u => u.role === 'driver').length, color: 'text-amber-600 bg-amber-50 dark:bg-amber-900/20' },
-          { label: 'Parents', value: users.filter(u => u.role === 'parent').length, color: 'text-green-600 bg-green-50 dark:bg-green-900/20' },
+          { label: 'Students & Staff', value: users.filter(u => u.role === 'student' || u.role === 'staff' || u.role === 'parent').length, color: 'text-green-600 bg-green-50 dark:bg-green-900/20' },
         ].map(({ label, value, color }) => (
           <div key={label} className="bg-white dark:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-700 p-4 flex items-center gap-3">
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${color}`}>
@@ -449,8 +465,10 @@ export function UsersPage() {
             <option value="">All Roles</option>
             <option value="school_admin">School Admin</option>
             <option value="driver">Driver</option>
-                <option value="bus_coordinator">Bus Coordinator</option>
-            <option value="parent">Parent</option>
+            <option value="bus_coordinator">Bus Coordinator</option>
+            <option value="student">Student</option>
+            <option value="staff">Staff</option>
+            <option value="parent">Parent (Legacy)</option>
             {currentUser?.role === ROLES.SUPER_ADMIN && <option value="super_admin">Super Admin</option>}
           </select>
 

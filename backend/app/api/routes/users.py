@@ -143,13 +143,19 @@ async def create_user(
         if data.role == UserRole.BUS_COORDINATOR:
             raise HTTPException(status_code=500, detail=f"Coordinator assignment setup failed: {type(exc).__name__}") from exc
         raise
-    if data.role == UserRole.BUS_COORDINATOR:
+    if data.role in (
+        UserRole.BUS_COORDINATOR,
+        UserRole.DRIVER,
+        UserRole.STUDENT,
+        UserRole.STAFF,
+        UserRole.PARENT,
+    ):
         try:
-            # Do not make the coordinator wait for the debounced background
-            # sync; the mobile profile must exist before the first login.
+            # Mirror newly provisioned mobile user into Firebase Auth + Firestore
+            # immediately so they can log in right after creation.
             await sync_all_to_firebase(db)
         except Exception:
-            logger.exception("Immediate Firebase coordinator mirror failed for %s", data.email)
+            logger.exception("Immediate Firebase mirror failed for %s (%s)", data.email, data.role)
     return UserResponse.model_validate(user)
 
 
@@ -190,10 +196,23 @@ async def update_user(
         raise HTTPException(status_code=403, detail="Access denied")
 
     update_data = data.model_dump(exclude_unset=True)
+    if "role" in update_data and update_data["role"] is not None:
+        next_role = update_data["role"]
+        rider_roles = {UserRole.PARENT, UserRole.STUDENT, UserRole.STAFF}
+        if next_role != user.role and not (user.role in rider_roles and next_role in rider_roles):
+            raise HTTPException(
+                status_code=400,
+                detail="Role transition is supported only among Student, Staff, and legacy Parent accounts",
+            )
     for key, value in update_data.items():
         setattr(user, key, value)
 
     await db.flush()
+    if "role" in update_data or "is_active" in update_data:
+        try:
+            await sync_all_to_firebase(db)
+        except Exception:
+            logger.exception("Immediate Firebase update mirror failed for %s", user.email)
     return UserResponse.model_validate(user)
 
 
@@ -219,3 +238,7 @@ async def deactivate_user(
 
     user.is_active = False
     await db.flush()
+    try:
+        await sync_all_to_firebase(db)
+    except Exception:
+        logger.exception("Immediate Firebase deactivation mirror failed for %s", user.email)

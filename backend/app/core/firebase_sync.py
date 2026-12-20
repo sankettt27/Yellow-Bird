@@ -326,6 +326,32 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
             },
         ))
 
+    # Materialized Student & Staff rider views (preserving parent_views compatibility)
+    parent_user_ids_seen = {p.user_id for p in parents if p.user}
+    for u in users:
+        if u.role in (UserRole.STUDENT, UserRole.STAFF):
+            rider_doc = {
+                "user_id": u.id,
+                "role": u.role.value,
+                "full_name": u.full_name,
+                "school_id": u.school_id,
+                "is_active": bool(u.is_active),
+                "updated_at_ms": now_ms,
+            }
+            upserts.append(("rider_views", u.id, rider_doc))
+            if u.id not in parent_user_ids_seen:
+                upserts.append((
+                    "parent_views",
+                    u.id,
+                    {
+                        "parent_id": u.id,
+                        "parent_user_id": u.id,
+                        "parent_name": u.full_name,
+                        "children": [],
+                        "updated_at_ms": now_ms,
+                    },
+                ))
+
     await firestore_commit_writes(upserts=upserts)
     return {
         "auth_users": len(auth_records),
@@ -379,7 +405,7 @@ async def _delete_firebase_users(user_ids: list[str]) -> None:
     deletes: list[tuple[str, str]] = []
     for uid in user_ids:
         await firebase_auth_delete_user(uid)
-        deletes.extend([("users", uid), ("driver_views", uid), ("coordinator_views", uid), ("parent_views", uid)])
+        deletes.extend([("users", uid), ("driver_views", uid), ("coordinator_views", uid), ("parent_views", uid), ("rider_views", uid)])
     if deletes:
         await firestore_commit_writes(deletes=deletes)
 

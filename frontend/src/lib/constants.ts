@@ -9,6 +9,8 @@ export const ROLES = {
   SCHOOL_ADMIN: 'school_admin',
   BUS_COORDINATOR: 'bus_coordinator',
   DRIVER: 'driver',
+  STUDENT: 'student',
+  STAFF: 'staff',
   PARENT: 'parent',
 } as const;
 
@@ -19,7 +21,9 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   school_admin: 'School Admin',
   bus_coordinator: 'Bus Coordinator',
   driver: 'Driver',
-  parent: 'Parent',
+  student: 'Student',
+  staff: 'Staff',
+  parent: 'Parent (Legacy)',
 };
 
 export const BUS_STATUS = {

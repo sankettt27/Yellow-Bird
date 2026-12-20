@@ -10,6 +10,8 @@ class UserRole(str, enum.Enum):
     SCHOOL_ADMIN = "school_admin"
     BUS_COORDINATOR = "bus_coordinator"
     DRIVER = "driver"
+    STUDENT = "student"
+    STAFF = "staff"
     PARENT = "parent"
 
 

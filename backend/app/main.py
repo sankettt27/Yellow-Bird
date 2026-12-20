@@ -37,6 +37,8 @@ async def lifespan(app: FastAPI):
         async with engine.connect() as conn:
             admin_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
             await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'BUS_COORDINATOR'"))
+            await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'STUDENT'"))
+            await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'STAFF'"))
     await create_tables()
     logger.info("✅ Database tables created / verified")
 

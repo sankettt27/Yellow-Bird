@@ -86,5 +86,6 @@ def require_role(*roles: UserRole | list | tuple):
 require_super_admin = require_role(UserRole.SUPER_ADMIN)
 require_school_admin = require_role(UserRole.SUPER_ADMIN, UserRole.SCHOOL_ADMIN)
 require_driver = require_role(UserRole.DRIVER)
-require_parent = require_role(UserRole.PARENT)
+require_parent = require_role(UserRole.PARENT, UserRole.STUDENT, UserRole.STAFF)
+require_rider = require_role(UserRole.STUDENT, UserRole.STAFF, UserRole.PARENT)
 require_admin_or_driver = require_role(UserRole.SUPER_ADMIN, UserRole.SCHOOL_ADMIN, UserRole.DRIVER)

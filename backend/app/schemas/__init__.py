@@ -34,7 +34,7 @@ class UserBase(BaseModel):
     email: str
     full_name: str = Field(..., min_length=2, max_length=255)
     phone: str | None = None
-    role: UserRole = UserRole.PARENT
+    role: UserRole = UserRole.STUDENT
     school_id: str | None = None
     is_active: bool = True
 
@@ -49,6 +49,7 @@ class UserUpdate(BaseModel):
     phone: str | None = None
     avatar_url: str | None = None
     school_id: str | None = None
+    role: UserRole | None = None
     is_active: bool | None = None
 
 
