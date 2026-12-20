@@ -88,6 +88,13 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
 
     schools = (await db.execute(select(School))).scalars().all()
     users = (await db.execute(select(User))).scalars().all()
+    routes = (
+        await db.execute(
+            select(Route).options(
+                selectinload(Route.route_stops).selectinload(RouteStop.stop)
+            )
+        )
+    ).scalars().all()
     buses = (
         await db.execute(
             select(Bus).options(
@@ -351,6 +358,74 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
                         "updated_at_ms": now_ms,
                     },
                 ))
+
+    # Materialized routes/{route_id} and buses/{bus_id} for instant Student, Staff, and Operator reads
+    for route in routes:
+        ordered_stops: list[dict[str, Any]] = []
+        for rs in sorted(route.route_stops or [], key=lambda x: x.sequence_order):
+            if rs.stop:
+                ordered_stops.append({
+                    "stop_id": rs.stop.id,
+                    "name": rs.stop.name,
+                    "latitude": rs.stop.latitude,
+                    "longitude": rs.stop.longitude,
+                    "sequence_order": rs.sequence_order,
+                    "landmark": rs.stop.landmark,
+                })
+        upserts.append((
+            "routes",
+            route.id,
+            {
+                "id": route.id,
+                "school_id": route.school_id,
+                "name": route.name,
+                "description": route.description,
+                "status": route.status.value if hasattr(route.status, "value") else str(route.status),
+                "is_active": bool(route.is_active),
+                "version": route.version or 1,
+                "route_geometry": route.route_geometry,
+                "estimated_duration_mins": route.estimated_duration_mins,
+                "estimated_distance_km": route.estimated_distance_km,
+                "stops": ordered_stops,
+                "updated_at_ms": now_ms,
+            },
+        ))
+
+    for bus in buses:
+        route = bus.assigned_route
+        drv = driver_by_bus_id.get(bus.id)
+        drv_user = drv.user if drv else None
+        bus_stops: list[dict[str, Any]] = []
+        if route and route.route_stops:
+            for rs in sorted(route.route_stops, key=lambda x: x.sequence_order):
+                if rs.stop:
+                    bus_stops.append({
+                        "stop_id": rs.stop.id,
+                        "name": rs.stop.name,
+                        "latitude": rs.stop.latitude,
+                        "longitude": rs.stop.longitude,
+                        "sequence_order": rs.sequence_order,
+                        "landmark": rs.stop.landmark,
+                    })
+        upserts.append((
+            "buses",
+            bus.id,
+            {
+                "id": bus.id,
+                "school_id": bus.school_id,
+                "bus_number": bus.bus_number,
+                "registration_number": bus.registration_number,
+                "model": bus.model,
+                "capacity": bus.capacity,
+                "assigned_route_id": bus.assigned_route_id,
+                "assigned_route_name": route.name if route else None,
+                "route_version": route.version if route else 1,
+                "driver_name": drv_user.full_name if drv_user else None,
+                "status": bus.status.value,
+                "stops": bus_stops,
+                "updated_at_ms": now_ms,
+            },
+        ))
 
     await firestore_commit_writes(upserts=upserts)
     return {

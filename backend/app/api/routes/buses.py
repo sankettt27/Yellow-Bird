@@ -106,7 +106,7 @@ async def update_bus(bus_id: str, data: BusUpdate, db: AsyncSession = Depends(ge
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(bus, key, value)
     try:
-        await db.flush()
+        await db.commit()
         await db.refresh(bus)
     except IntegrityError:
         await db.rollback()

@@ -12,6 +12,7 @@ from app.api.deps import require_school_admin
 from app.api.routes.driver_routes import _calculate_and_store_route
 from app.core.database import get_db
 from app.core.firebase_bridge import read_coordinator_submissions
+from app.core.firebase_sync import schedule_firebase_sync
 from app.models import Bus, BusStop, CoordinatorAssignment, Route, RouteReview, RouteStop, RouteStatus, User, UserRole
 
 router = APIRouter(prefix="/route-reviews", tags=["Route review"])
@@ -112,4 +113,5 @@ async def review(uid: UUID, submission_id: UUID, decision: Literal["approve", "r
         bus.assigned_route_id = route.id
         receipt.route_id = route.id
     await db.commit()
+    schedule_firebase_sync()
     return {"decision": decision, "route_id": receipt.route_id}

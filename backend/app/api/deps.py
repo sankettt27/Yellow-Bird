@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.database import get_db
+from app.core.firebase_bridge import verify_firebase_id_token
 from app.core.security import decode_access_token
 from app.models.user import User
 from app.models.enums import UserRole
@@ -19,20 +20,19 @@ async def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Extract and validate the current user from JWT token."""
+    """Extract and validate the current user from backend JWT or Firebase ID token."""
     payload = decode_access_token(token)
-    if payload is None:
+    user_id: str | None = payload.get("sub") if payload is not None else None
+    is_jwt = payload is not None
+
+    if user_id is None:
+        user_id = await verify_firebase_id_token(token)
+
+    if user_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
             headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    user_id = payload.get("sub")
-    if user_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token missing user identifier",
         )
 
     result = await db.execute(select(User).where(User.id == user_id))
@@ -50,8 +50,8 @@ async def get_current_user(
             detail="User account is deactivated",
         )
 
-    # Single-device enforcement for drivers: check session token matches
-    if user.role == UserRole.DRIVER:
+    # Single-device enforcement for drivers: check session token matches (for JWT logins)
+    if is_jwt and user.role == UserRole.DRIVER:
         token_sid = payload.get("sid")
         if token_sid and user.session_token and token_sid != user.session_token:
             raise HTTPException(

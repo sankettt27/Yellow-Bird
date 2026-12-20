@@ -24,6 +24,7 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 _GOOGLE_TOKEN_CACHE: dict[str, Any] = {"token": None, "expires_at": 0.0}
+_FIREBASE_ID_CACHE: dict[str, tuple[str, float]] = {}
 _IDENTITY_TOOLKIT_AUD = (
     "https://identitytoolkit.googleapis.com/"
     "google.identity.identitytoolkit.v1.IdentityToolkit"
@@ -33,7 +34,9 @@ _FIREBASE_SCOPES = (
     "https://www.googleapis.com/auth/cloud-platform "
     "https://www.googleapis.com/auth/identitytoolkit "
     "https://www.googleapis.com/auth/firebase.messaging "
-    "https://www.googleapis.com/auth/datastore"
+    "https://www.googleapis.com/auth/datastore "
+    "https://www.googleapis.com/auth/firebase.database "
+    "https://www.googleapis.com/auth/userinfo.email"
 )
 
 
@@ -505,3 +508,116 @@ async def read_coordinator_submissions(user_id: str) -> list[dict[str, Any]]:
             if not page.get("nextPageToken"):
                 return items
             params["pageToken"] = page["nextPageToken"]
+
+
+async def verify_firebase_id_token(id_token: str) -> str | None:
+    """Verify a Firebase client ID token via Identity Toolkit lookup and return its UID."""
+    token = (id_token or "").strip()
+    if len(token) < 20 or "." not in token:
+        return None
+    now = time.time()
+    cached = _FIREBASE_ID_CACHE.get(token)
+    if cached and cached[1] > now:
+        return cached[0]
+
+    sa = _load_service_account()
+    access_token = await _get_google_access_token() if sa else None
+    if not sa or not access_token:
+        return None
+    project = _get_project_id(sa)
+    if not project:
+        return None
+
+    url = f"https://identitytoolkit.googleapis.com/v1/projects/{project}/accounts:lookup"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.post(
+                url,
+                json={"idToken": token},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if res.status_code != 200:
+                return None
+            users = res.json().get("users") or []
+            if not users or users[0].get("disabled"):
+                return None
+            uid = users[0].get("localId")
+            if isinstance(uid, str) and uid:
+                if len(_FIREBASE_ID_CACHE) > 256:
+                    _FIREBASE_ID_CACHE.clear()
+                _FIREBASE_ID_CACHE[token] = (uid, now + 60.0)
+                return uid
+    except Exception as exc:
+        logger.warning("Firebase ID token lookup warning: %s", exc)
+    return None
+
+
+async def sync_live_bus_to_firebase(bus_id: str, payload: dict[str, Any]) -> bool:
+    """Mirror active/ended bus telemetry to both RTDB and Firestore live_buses/{bus_id}."""
+    sa = _load_service_account()
+    access_token = await _get_google_access_token() if sa else None
+    if not sa or not access_token or not bus_id:
+        return False
+
+    settings = get_settings()
+    project = _get_project_id(sa)
+    rtdb_base = (settings.FIREBASE_RTDB_URL or "").strip().rstrip("/")
+    ok = False
+
+    if rtdb_base:
+        rtdb_url = f"{rtdb_base}/live_buses/{bus_id}.json"
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                res = await client.patch(
+                    rtdb_url,
+                    json=payload,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if 200 <= res.status_code < 300:
+                    ok = True
+        except Exception as exc:
+            logger.warning("RTDB live_buses sync warning (%s): %s", bus_id, exc)
+
+    if project:
+        mask = "&".join(f"updateMask.fieldPaths={k}" for k in payload.keys())
+        fs_url = (
+            f"https://firestore.googleapis.com/v1/projects/{project}"
+            f"/databases/(default)/documents/live_buses/{bus_id}?{mask}"
+        )
+        fields = {str(k): _to_fs_value(v) for k, v in payload.items()}
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                res = await client.patch(
+                    fs_url,
+                    json={"fields": fields},
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if 200 <= res.status_code < 300:
+                    ok = True
+        except Exception as exc:
+            logger.warning("Firestore live_buses patch warning (%s): %s", bus_id, exc)
+
+    return ok
+
+
+async def read_rtdb_live_buses() -> dict[str, dict[str, Any]]:
+    """Fetch all live_buses entries from Firebase Realtime Database via Service Account."""
+    sa = _load_service_account()
+    access_token = await _get_google_access_token() if sa else None
+    rtdb_base = (get_settings().FIREBASE_RTDB_URL or "").strip().rstrip("/")
+    if not sa or not access_token or not rtdb_base:
+        return {}
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.get(
+                f"{rtdb_base}/live_buses.json",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if res.status_code != 200:
+                return {}
+            raw = res.json()
+            if isinstance(raw, dict):
+                return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    except Exception as exc:
+        logger.warning("RTDB live_buses read warning: %s", exc)
+    return {}

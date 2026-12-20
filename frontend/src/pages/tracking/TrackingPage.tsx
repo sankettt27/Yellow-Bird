@@ -16,7 +16,7 @@ import {
 import api from '@/lib/api';
 import type { LocationData, Bus, RouteStop } from '@/types';
 import { wsClient } from '@/lib/socket';
-import { subscribeAllRtdbBuses, type BusTelemetryStatus } from '@/lib/firebaseLive';
+import { subscribeAllFirestoreBuses, subscribeAllRtdbBuses, type BusTelemetryStatus } from '@/lib/firebaseLive';
 import { useAuthStore } from '@/stores/authStore';
 
 // ─── Custom Bus Marker Icon ────────────────────────────────────
@@ -148,7 +148,6 @@ export function TrackingPage() {
   const buses = busesData ?? [];
 
   const selectedBus = selectedBusId ? buses.find(b => b.id === selectedBusId) : null;
-  const selectedLoc = selectedBusId ? locations[selectedBusId] : null;
 
   // Fetch routes and stops for the selected bus
   const { data: routeStopsData } = useQuery({
@@ -168,10 +167,23 @@ export function TrackingPage() {
   const fetchLocations = useCallback(async () => {
     try {
       const res = await api.get('/tracking/locations/active');
-      setLocations(res.data as Record<string, LocationData>);
+      const incoming = res.data as Record<string, LocationData>;
+      setLocations((prev) => ({ ...prev, ...incoming }));
+      if (Object.keys(incoming).length > 0) {
+        setIsConnected(true);
+      }
       setLastRefresh(new Date());
     } catch {}
   }, []);
+
+  // Poll backend active locations periodically so trips from any source stay visible even if WS drops
+  useEffect(() => {
+    void fetchLocations();
+    const timer = window.setInterval(() => {
+      void fetchLocations();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [fetchLocations]);
 
   // WebSocket Integration for true real-time
   useEffect(() => {
@@ -228,50 +240,80 @@ export function TrackingPage() {
     };
   }, []);
 
-  // Subscribe to Firebase Realtime Database live fleet stream (from Firebase APK Drivers)
+  // Subscribe to Firebase RTDB + Firestore live fleet stream (from Flutter & Legacy APK Drivers)
   useEffect(() => {
     let unsubRtdb: (() => void) | null = null;
+    let unsubFs: (() => void) | null = null;
     let cancelled = false;
+
+    const mergeFirebaseFleet = (
+      fbLocs: Record<string, LocationData>,
+      telemetry: Record<string, BusTelemetryStatus>,
+      endedBusIds: string[] = []
+    ) => {
+      setRtdbTelemetry((prev) => {
+        const next = { ...prev, ...telemetry };
+        for (const id of endedBusIds) {
+          delete next[id];
+        }
+        return next;
+      });
+      setLocations((prev) => {
+        const next = { ...prev };
+        for (const id of endedBusIds) {
+          delete next[id];
+        }
+        for (const [id, loc] of Object.entries(fbLocs)) {
+          const prevTs = next[id]?.timestamp ? Date.parse(next[id].timestamp) : 0;
+          const nextTs = loc.timestamp ? Date.parse(loc.timestamp) : 0;
+          if (!next[id] || nextTs >= prevTs) {
+            next[id] = loc;
+          }
+        }
+        return next;
+      });
+      if (Object.keys(fbLocs).length > 0) {
+        setIsConnected(true);
+        setLastRefresh(new Date());
+        setUpdateCount((c) => c + 1);
+        setLocationHistory((prev) => {
+          const next = { ...prev };
+          for (const [id, loc] of Object.entries(fbLocs)) {
+            const old = next[id] || [];
+            const last = old[old.length - 1];
+            if (!last || last[0] !== loc.latitude || last[1] !== loc.longitude) {
+              next[id] = [...old.slice(-19), [loc.latitude, loc.longitude]];
+            }
+          }
+          return next;
+        });
+      }
+    };
 
     const connectFirebaseFleet = async () => {
       await useAuthStore.getState().syncFirebaseSession();
       if (cancelled) return;
-      unsubRtdb = subscribeAllRtdbBuses((rtdbLocs, telemetry) => {
-        setRtdbTelemetry(telemetry);
-        setLocations((prev) => {
-          const next = { ...prev };
-          for (const [id, loc] of Object.entries(rtdbLocs)) {
-            next[id] = loc;
-          }
-          return next;
-        });
-        if (Object.keys(rtdbLocs).length > 0) {
-          setIsConnected(true);
-          setLastRefresh(new Date());
-          setUpdateCount((c) => c + 1);
-          setLocationHistory((prev) => {
-            const next = { ...prev };
-            for (const [id, loc] of Object.entries(rtdbLocs)) {
-              const old = next[id] || [];
-              const last = old[old.length - 1];
-              if (!last || last[0] !== loc.latitude || last[1] !== loc.longitude) {
-                next[id] = [...old.slice(-19), [loc.latitude, loc.longitude]];
-              }
-            }
-            return next;
-          });
-        }
-      });
+      unsubRtdb = subscribeAllRtdbBuses(mergeFirebaseFleet);
+      unsubFs = subscribeAllFirestoreBuses(mergeFirebaseFleet);
     };
 
     void connectFirebaseFleet();
     return () => {
       cancelled = true;
       unsubRtdb?.();
+      unsubFs?.();
     };
   }, []);
 
-  const activeBusesCount = Object.keys(locations).length;
+  // Filter live locations to this admin's school fleet once bus list has loaded.
+  const visibleLocations = buses.length > 0
+    ? Object.fromEntries(
+        Object.entries(locations).filter(([busId]) => buses.some((b) => b.id === busId))
+      )
+    : locations;
+
+  const activeBusesCount = Object.keys(visibleLocations).length;
+  const selectedLoc = selectedBusId ? visibleLocations[selectedBusId] : null;
 
   const flyToBus = (busId: string) => {
     const loc = locations[busId];
@@ -353,7 +395,7 @@ export function TrackingPage() {
               </div>
             ) : (
               <AnimatePresence>
-                {Object.entries(locations).map(([busId, loc], i) => {
+                {Object.entries(visibleLocations).map(([busId, loc], i) => {
                   const bus = buses.find(b => b.id === busId);
                   const isSelected = selectedBusId === busId;
                   return (
@@ -454,7 +496,7 @@ export function TrackingPage() {
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             />
-            <MapCenterController locations={locations} />
+            <MapCenterController locations={visibleLocations} />
 
             {/* School Marker — dynamic coordinates from admin settings */}
             <Marker position={schoolCoords} icon={schoolIcon}>
@@ -510,7 +552,7 @@ export function TrackingPage() {
               return null;
             })}
 
-            {Object.entries(locations).map(([busId, loc]) => {
+            {Object.entries(visibleLocations).map(([busId, loc]) => {
               const bus = buses.find(b => b.id === busId);
               const isSelected = selectedBusId === busId;
               return (

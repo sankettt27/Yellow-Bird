@@ -8,10 +8,14 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.firebase_sync import schedule_firebase_sync
 from app.core.geocoding import nearby_nashik_landmarks, reverse_geocode, search_nashik_landmarks
+from app.models.bus import Bus
+from app.models.driver import Driver
 from app.models.route import Route, BusStop, RouteStop
+from app.models.trip import Trip
 from app.models.user import User
-from app.models.enums import UserRole, RouteStatus
+from app.models.enums import UserRole, RouteStatus, TripStatus
 from app.schemas import (
     AdminRouteWithStopsCreate,
     RouteCreate, RouteUpdate, RouteResponse,
@@ -123,7 +127,96 @@ async def create_route_with_stops(
     await _calculate_and_store_route(db, route)
     await db.commit()
     await db.refresh(route)
+    schedule_firebase_sync()
     return RouteResponse.model_validate(route)
+
+
+@router.get("/campus-overview")
+async def get_campus_overview(
+    school_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Live school-wide overview of buses, their current assigned routes, and ordered stops
+    for Student, Staff, Operator, and Admin clients.
+    """
+    target_school_id = current_user.school_id or school_id
+    bus_query = (
+        select(Bus)
+        .options(
+            selectinload(Bus.assigned_route)
+            .selectinload(Route.route_stops)
+            .selectinload(RouteStop.stop),
+            selectinload(Bus.assigned_driver).selectinload(Driver.user),
+        )
+        .order_by(Bus.bus_number.asc())
+    )
+    route_query = (
+        select(Route)
+        .options(selectinload(Route.route_stops).selectinload(RouteStop.stop))
+        .where(Route.is_active.is_(True))
+        .order_by(Route.created_at.desc())
+    )
+    if target_school_id:
+        bus_query = bus_query.where(Bus.school_id == target_school_id)
+        route_query = route_query.where(Route.school_id == target_school_id)
+
+    buses = (await db.execute(bus_query)).scalars().all()
+    routes = (await db.execute(route_query)).scalars().all()
+
+    def _serialize_stops(route: Route | None) -> list[dict]:
+        if not route or not route.route_stops:
+            return []
+        items: list[dict] = []
+        for rs in sorted(route.route_stops, key=lambda x: x.sequence_order):
+            if rs.stop:
+                items.append({
+                    "stop_id": rs.stop.id,
+                    "name": rs.stop.name,
+                    "latitude": rs.stop.latitude,
+                    "longitude": rs.stop.longitude,
+                    "sequence_order": rs.sequence_order,
+                    "landmark": rs.stop.landmark,
+                })
+        return items
+
+    serialized_buses = []
+    for b in buses:
+        r = b.assigned_route
+        drv_user = b.assigned_driver.user if b.assigned_driver else None
+        serialized_buses.append({
+            "bus_id": b.id,
+            "bus_number": b.bus_number,
+            "registration_number": b.registration_number,
+            "school_id": b.school_id,
+            "status": b.status.value if hasattr(b.status, "value") else str(b.status),
+            "assigned_route_id": b.assigned_route_id,
+            "assigned_route_name": r.name if r else None,
+            "route_version": r.version if r else 1,
+            "route_geometry": r.route_geometry if r else None,
+            "driver_name": drv_user.full_name if drv_user else None,
+            "stops": _serialize_stops(r),
+        })
+
+    serialized_routes = [
+        {
+            "id": r.id,
+            "school_id": r.school_id,
+            "name": r.name,
+            "version": r.version or 1,
+            "is_active": bool(r.is_active),
+            "route_geometry": r.route_geometry,
+            "stops": _serialize_stops(r),
+        }
+        for r in routes
+    ]
+
+    return {
+        "school_id": target_school_id,
+        "buses": serialized_buses,
+        "routes": serialized_routes,
+    }
 
 
 @router.get("/landmarks/search")

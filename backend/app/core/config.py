@@ -46,6 +46,7 @@ class Settings(BaseSettings):
 
     # Firebase Admin Bridge (for Mobile APK Custom Auth, FCM Push & Firestore sync)
     FIREBASE_PROJECT_ID: str = "yellowbird-bustracker"
+    FIREBASE_RTDB_URL: str = "https://yellowbird-bustracker-default-rtdb.asia-southeast1.firebasedatabase.app"
     FIREBASE_SERVICE_ACCOUNT_JSON: str = ""
     FIREBASE_CREDENTIALS_PATH: str = ""
 

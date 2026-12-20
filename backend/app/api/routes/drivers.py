@@ -14,7 +14,7 @@ from app.models.user import User
 from app.models.student import Student
 from app.models.parent import Parent
 from app.models.bus import Bus
-from app.models.route import Route
+from app.models.route import Route, RouteStop
 from app.models.enums import UserRole
 from app.schemas import (
     DriverCreate, DriverUpdate, DriverResponse, PaginatedResponse,
@@ -225,6 +225,154 @@ async def get_my_connections(
         route_name=route.name if route else None,
         students=students_info,
     )
+
+
+@router.get("/workspace")
+async def get_driver_workspace(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Live PostgreSQL workspace payload for Driver APK (mirrors driver_views/{uid})."""
+    if current_user.role != UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Not a driver")
+
+    result = await db.execute(
+        select(Driver)
+        .options(
+            selectinload(Driver.user),
+            selectinload(Driver.assigned_bus)
+            .selectinload(Bus.assigned_route)
+            .selectinload(Route.route_stops)
+            .selectinload(RouteStop.stop),
+        )
+        .where(Driver.user_id == current_user.id)
+    )
+    driver = result.scalar_one_or_none()
+    if not driver:
+        raise HTTPException(status_code=404, detail="Driver profile not found")
+
+    bus = driver.assigned_bus
+    if bus and bus.school_id != current_user.school_id:
+        bus = None
+    route = bus.assigned_route if bus else None
+
+    route_stops = []
+    if route and route.route_stops:
+        for link in sorted(route.route_stops, key=lambda item: item.sequence_order):
+            if link.stop:
+                route_stops.append({
+                    "stop_id": link.stop.id,
+                    "name": link.stop.name,
+                    "latitude": link.stop.latitude,
+                    "longitude": link.stop.longitude,
+                    "sequence_order": link.sequence_order,
+                    "landmark": link.stop.landmark,
+                })
+
+    school_routes_res = await db.execute(
+        select(Route)
+        .options(selectinload(Route.route_stops).selectinload(RouteStop.stop))
+        .where(Route.school_id == current_user.school_id, Route.is_active.is_(True))
+        .order_by(Route.created_at.desc())
+    )
+    authorized_routes = []
+    for r in school_routes_res.scalars().all():
+        r_stops = [
+            {
+                "stop_id": link.stop.id,
+                "name": link.stop.name,
+                "latitude": link.stop.latitude,
+                "longitude": link.stop.longitude,
+                "sequence_order": link.sequence_order,
+                "landmark": link.stop.landmark,
+            }
+            for link in sorted(r.route_stops or [], key=lambda item: item.sequence_order)
+            if link.stop
+        ]
+        authorized_routes.append({
+            "id": r.id,
+            "name": r.name,
+            "version": r.version or 1,
+            "is_active": bool(r.is_active),
+            "stops": r_stops,
+        })
+
+    conn_students = []
+    parent_user_ids: set[str] = set()
+    if bus:
+        st_res = await db.execute(
+            select(Student)
+            .options(
+                selectinload(Student.parent).selectinload(Parent.user),
+                selectinload(Student.pickup_stop),
+                selectinload(Student.drop_stop),
+            )
+            .where(Student.assigned_bus_id == bus.id)
+        )
+        for st in st_res.scalars().all():
+            p_user = st.parent.user if st.parent else None
+            if p_user:
+                parent_user_ids.add(p_user.id)
+            conn_students.append({
+                "student_id": st.id,
+                "student_name": st.full_name,
+                "class_name": st.class_name,
+                "section": st.section,
+                "roll_number": st.roll_number,
+                "pickup_stop_name": st.pickup_stop.name if st.pickup_stop else None,
+                "drop_stop_name": st.drop_stop.name if st.drop_stop else None,
+                "parent_user_id": p_user.id if p_user else None,
+                "parent_name": p_user.full_name if p_user else None,
+                "parent_phone": p_user.phone if p_user else None,
+                "parent_email": p_user.email if p_user else None,
+            })
+
+    return {
+        "driver": {
+            "id": driver.id,
+            "user_id": current_user.id,
+            "license_number": driver.license_number,
+            "assigned_bus_id": bus.id if bus else None,
+            "status": driver.status.value,
+            "emergency_contact": driver.emergency_contact,
+            "user_name": current_user.full_name,
+            "user_phone": current_user.phone,
+            "bus_number": bus.bus_number if bus else None,
+        },
+        "bus": (
+            {
+                "id": bus.id,
+                "school_id": bus.school_id,
+                "bus_number": bus.bus_number,
+                "registration_number": bus.registration_number,
+                "model": bus.model,
+                "capacity": bus.capacity,
+                "assigned_route_id": bus.assigned_route_id,
+                "status": bus.status.value,
+            }
+            if bus
+            else None
+        ),
+        "route": (
+            {
+                "id": route.id,
+                "name": route.name,
+                "version": route.version or 1,
+                "is_active": bool(route.is_active),
+                "stops": route_stops,
+            }
+            if route
+            else None
+        ),
+        "authorized_routes": authorized_routes,
+        "connections": {
+            "driver_name": current_user.full_name,
+            "bus_number": bus.bus_number if bus else None,
+            "route_name": route.name if route else None,
+            "students": conn_students,
+        },
+        "parent_user_ids": sorted(parent_user_ids),
+    }
 
 
 @router.get("/{driver_id}", response_model=DriverResponse)

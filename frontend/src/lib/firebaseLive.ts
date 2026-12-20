@@ -4,7 +4,7 @@
  * and trip lifecycle state directly to Parent & Driver apps without WebSocket drop lag.
  */
 
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { onValue, ref, serverTimestamp as rtdbTimestamp, set as rtdbSet } from 'firebase/database';
 import { auth, db, rtdb } from '@/lib/firebase';
 import type { LocationData } from '@/types';
@@ -288,13 +288,16 @@ export function subscribeBusFromFirebase(
   };
 }
 
+const ACTIVE_STALE_CUTOFF_MS = 12 * 60 * 60 * 1000;
+
 /**
  * Subscribe to all active buses in Firebase Realtime Database for the Admin Fleet Portal.
  */
 export function subscribeAllRtdbBuses(
   onUpdate: (
     locations: Record<string, LocationData>,
-    telemetry: Record<string, BusTelemetryStatus>
+    telemetry: Record<string, BusTelemetryStatus>,
+    endedBusIds?: string[]
   ) => void
 ): () => void {
   if (!rtdb || !auth.currentUser) {
@@ -306,10 +309,20 @@ export function subscribeAllRtdbBuses(
   const emit = () => {
     const locations: Record<string, LocationData> = {};
     const telemetry: Record<string, BusTelemetryStatus> = {};
+    const endedBusIds: string[] = [];
+    const now = Date.now();
 
     for (const [busId, raw] of Object.entries(latestMap)) {
-      const status = computeBusTelemetryStatus(busId, raw);
-      if (status.health === 'ended') continue;
+      if (!raw || typeof raw !== 'object') continue;
+      const status = computeBusTelemetryStatus(busId, raw, now);
+      if (status.health === 'ended') {
+        endedBusIds.push(busId);
+        continue;
+      }
+      const ts = Math.max(raw.updated_at_ms ?? 0, raw.heartbeat_at_ms ?? 0);
+      if (ts > 0 && now - ts > ACTIVE_STALE_CUTOFF_MS) {
+        continue;
+      }
       telemetry[busId] = status;
 
       if (
@@ -319,23 +332,103 @@ export function subscribeAllRtdbBuses(
       ) {
         locations[busId] = {
           bus_id: busId,
-          driver_id: raw.driver_id || '',
+          driver_id: raw.driver_id || raw.driver_user_id || '',
           latitude: raw.latitude,
           longitude: raw.longitude,
           speed: status.health === 'live' ? (raw.speed ?? 0) : 0,
           heading: raw.heading ?? 0,
           accuracy: raw.accuracy ?? 0,
-          timestamp: new Date(raw.updated_at_ms || Date.now()).toISOString(),
+          timestamp: new Date(raw.updated_at_ms || now).toISOString(),
         };
       }
     }
-    onUpdate(locations, telemetry);
+    onUpdate(locations, telemetry, endedBusIds);
   };
 
   const unsub = onValue(ref(rtdb, 'live_buses'), (snap) => {
     latestMap = snap.exists() ? (snap.val() as Record<string, Partial<FirebaseBusPayload>>) : {};
     emit();
   });
+  const watchdogId = window.setInterval(emit, 5000);
+
+  return () => {
+    window.clearInterval(watchdogId);
+    unsub();
+  };
+}
+
+/**
+ * Subscribe to Firestore `live_buses` collection so trips started in Flutter APK
+ * appear in Admin Live Tracking immediately even before RTDB updates arrive.
+ */
+export function subscribeAllFirestoreBuses(
+  onUpdate: (
+    locations: Record<string, LocationData>,
+    telemetry: Record<string, BusTelemetryStatus>,
+    endedBusIds?: string[]
+  ) => void
+): () => void {
+  if (!auth.currentUser) {
+    return () => {};
+  }
+
+  let latestMap: Record<string, Partial<FirebaseBusPayload>> = {};
+
+  const emit = () => {
+    const locations: Record<string, LocationData> = {};
+    const telemetry: Record<string, BusTelemetryStatus> = {};
+    const endedBusIds: string[] = [];
+    const now = Date.now();
+
+    for (const [busId, raw] of Object.entries(latestMap)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const status = computeBusTelemetryStatus(busId, raw, now);
+      if (status.health === 'ended') {
+        endedBusIds.push(busId);
+        continue;
+      }
+      const ts = Math.max(raw.updated_at_ms ?? 0, raw.heartbeat_at_ms ?? 0);
+      if (ts > 0 && now - ts > ACTIVE_STALE_CUTOFF_MS) {
+        continue;
+      }
+      telemetry[busId] = status;
+
+      if (
+        typeof raw.latitude === 'number' &&
+        typeof raw.longitude === 'number' &&
+        !(raw.latitude === 0 && raw.longitude === 0)
+      ) {
+        locations[busId] = {
+          bus_id: busId,
+          driver_id: raw.driver_id || raw.driver_user_id || '',
+          latitude: raw.latitude,
+          longitude: raw.longitude,
+          speed: status.health === 'live' ? (raw.speed ?? 0) : 0,
+          heading: raw.heading ?? 0,
+          accuracy: raw.accuracy ?? 0,
+          timestamp: new Date(raw.updated_at_ms || now).toISOString(),
+        };
+      }
+    }
+    onUpdate(locations, telemetry, endedBusIds);
+  };
+
+  const unsub = onSnapshot(
+    collection(db, 'live_buses'),
+    (snap) => {
+      const next: Record<string, Partial<FirebaseBusPayload>> = {};
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as Partial<FirebaseBusPayload>;
+        const busId = data.bus_id || docSnap.id;
+        if (busId) next[busId] = data;
+      });
+      latestMap = next;
+      emit();
+    },
+    (err) => {
+      console.warn('Firestore live fleet listener warning:', err.message);
+    }
+  );
   const watchdogId = window.setInterval(emit, 5000);
 
   return () => {

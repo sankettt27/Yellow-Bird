@@ -6,13 +6,20 @@ plus REST endpoints for trip management.
 from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db, async_session_factory
 from app.core.security import decode_access_token
-from app.core.firebase_bridge import send_fcm_push, sync_bus_status_to_firestore
+from app.core.firebase_bridge import (
+    firestore_list_collection,
+    read_rtdb_live_buses,
+    send_fcm_push,
+    sync_bus_status_to_firestore,
+    sync_live_bus_to_firebase,
+)
 from app.models import Trip, Bus, Driver, TripLocation, DeviceToken
 from app.models.enums import TripStatus, BusStatus, DriverStatus, UserRole
 from app.schemas import TripCreate, TripResponse, LocationUpdate, PaginatedResponse
@@ -368,10 +375,202 @@ async def get_active_trips(
     return [TripResponse.model_validate(t) for t in trips]
 
 
+class LiveTelemetrySyncPayload(BaseModel):
+    bus_id: str = Field(..., min_length=1)
+    trip_id: str | None = None
+    event_type: str = "LOCATION_UPDATE"
+    latitude: float = 0.0
+    longitude: float = 0.0
+    speed: float = 0.0
+    heading: float = 0.0
+    accuracy: float = 0.0
+    status: str | None = None
+    gps_status: str | None = None
+    service_state: str | None = None
+    route_name: str | None = None
+    direction: str | None = None
+    current_stop_name: str | None = None
+    upcoming_stop_name: str | None = None
+    timestamp_ms: int | None = None
+
+
+@router.post("/live-sync")
+async def sync_live_telemetry(
+    payload: LiveTelemetrySyncPayload,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Sync Driver APK trip lifecycle & GPS updates across PostgreSQL, WebSocket manager,
+    Firebase RTDB, and Firestore `live_buses/{bus_id}` so Admin Live Tracking always sees active buses.
+    """
+    bus = await db.get(Bus, payload.bus_id)
+    if not bus:
+        raise HTTPException(status_code=404, detail="Bus not found")
+
+    if current_user.role == UserRole.DRIVER:
+        drv_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+        drv = drv_res.scalar_one_or_none()
+        if not drv or drv.assigned_bus_id != bus.id or bus.school_id != current_user.school_id:
+            raise HTTPException(status_code=403, detail="Bus is not assigned to this driver")
+    elif current_user.role != UserRole.SUPER_ADMIN and bus.school_id != current_user.school_id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    now_dt = datetime.now(timezone.utc)
+    now_ms = payload.timestamp_ms or int(now_dt.timestamp() * 1000)
+    is_ended = (
+        payload.event_type == "TRIP_ENDED"
+        or payload.status == "completed"
+        or payload.service_state == "stopped"
+    )
+    has_coords = not (payload.latitude == 0.0 and payload.longitude == 0.0)
+
+    if is_ended:
+        bus.status = BusStatus.ACTIVE
+        bus.current_speed = 0.0
+        await db.commit()
+        manager.clear_location(bus.id)
+        await manager.broadcast_event(
+            bus_id=bus.id,
+            event_type="TRIP_ENDED",
+            payload={"trip_id": payload.trip_id, "message": "The bus trip has been completed."},
+        )
+        await sync_live_bus_to_firebase(
+            bus.id,
+            {
+                "bus_id": bus.id,
+                "bus_number": bus.bus_number,
+                "school_id": bus.school_id,
+                "trip_id": payload.trip_id or "",
+                "status": "completed",
+                "event_type": "TRIP_ENDED",
+                "service_state": "stopped",
+                "speed": 0.0,
+                "updated_at_ms": now_ms,
+                "heartbeat_at_ms": int(now_dt.timestamp() * 1000),
+            },
+        )
+        return {"ok": True, "status": "completed"}
+
+    if has_coords:
+        bus.current_latitude = payload.latitude
+        bus.current_longitude = payload.longitude
+    bus.current_speed = max(0.0, payload.speed)
+    bus.status = BusStatus.ON_TRIP
+    await db.commit()
+
+    if has_coords:
+        broadcast_data = {
+            "bus_id": bus.id,
+            "driver_id": current_user.id,
+            "latitude": payload.latitude,
+            "longitude": payload.longitude,
+            "speed": max(0.0, payload.speed),
+            "heading": payload.heading,
+            "accuracy": payload.accuracy,
+            "timestamp": datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).isoformat(),
+        }
+        await manager.broadcast_location(bus.id, broadcast_data)
+
+    fb_packet: dict[str, object] = {
+        "bus_id": bus.id,
+        "bus_number": bus.bus_number,
+        "school_id": bus.school_id,
+        "driver_user_id": current_user.id,
+        "status": "in_progress",
+        "event_type": payload.event_type or "LOCATION_UPDATE",
+        "gps_status": payload.gps_status or ("active" if has_coords else "acquiring"),
+        "service_state": payload.service_state or "active",
+        "location_enabled": True,
+        "background_service": True,
+        "internet_online": True,
+        "speed": max(0.0, payload.speed),
+        "heading": payload.heading,
+        "accuracy": payload.accuracy,
+        "updated_at_ms": now_ms,
+        "heartbeat_at_ms": int(now_dt.timestamp() * 1000),
+    }
+    if payload.trip_id:
+        fb_packet["trip_id"] = payload.trip_id
+    if payload.route_name:
+        fb_packet["route_name"] = payload.route_name
+    if payload.direction:
+        fb_packet["direction"] = payload.direction
+    if payload.current_stop_name is not None:
+        fb_packet["current_stop_name"] = payload.current_stop_name
+    if payload.upcoming_stop_name is not None:
+        fb_packet["upcoming_stop_name"] = payload.upcoming_stop_name
+    if has_coords:
+        fb_packet["latitude"] = payload.latitude
+        fb_packet["longitude"] = payload.longitude
+
+    await sync_live_bus_to_firebase(bus.id, fb_packet)
+    return {"ok": True, "status": "in_progress"}
+
+
 @router.get("/locations/active")
 async def get_all_active_locations():
-    """Get the latest GPS coordinates for all actively tracked buses."""
-    return manager.get_all_active_locations()
+    """
+    Get the latest GPS coordinates for all actively tracked buses.
+    Merges in-memory WebSocket cache with Firebase RTDB & Firestore `live_buses`
+    so Admin Live Tracking sees active buses immediately across restarts and APK modes.
+    """
+    merged: dict[str, dict] = {
+        bus_id: dict(loc) for bus_id, loc in manager.get_all_active_locations().items()
+    }
+    ts_by_bus: dict[str, int] = {}
+    ended_buses: set[str] = set()
+    stale_cutoff_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (12 * 3600 * 1000)
+
+    def _absorb_firebase_map(entries: list[tuple[str, dict]]) -> None:
+        for bus_id, raw in entries:
+            if not bus_id:
+                continue
+            status_val = str(raw.get("status") or "").lower()
+            event_val = str(raw.get("event_type") or "").upper()
+            svc_val = str(raw.get("service_state") or "").lower()
+            upd_ms = int(raw.get("updated_at_ms") or raw.get("heartbeat_at_ms") or 0)
+            if status_val == "completed" or event_val == "TRIP_ENDED" or svc_val == "stopped":
+                if upd_ms >= ts_by_bus.get(bus_id, 0):
+                    ended_buses.add(bus_id)
+                continue
+            if upd_ms and upd_ms < stale_cutoff_ms:
+                continue
+            lat = raw.get("latitude")
+            lng = raw.get("longitude")
+            if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+                continue
+            if lat == 0 and lng == 0:
+                continue
+            if upd_ms >= ts_by_bus.get(bus_id, 0):
+                ts_by_bus[bus_id] = upd_ms
+                ended_buses.discard(bus_id)
+                merged[bus_id] = {
+                    "bus_id": bus_id,
+                    "driver_id": str(raw.get("driver_id") or raw.get("driver_user_id") or ""),
+                    "latitude": float(lat),
+                    "longitude": float(lng),
+                    "speed": float(raw.get("speed") or 0.0),
+                    "heading": float(raw.get("heading") or 0.0),
+                    "accuracy": float(raw.get("accuracy") or 0.0),
+                    "timestamp": datetime.fromtimestamp(
+                        (upd_ms or int(datetime.now(timezone.utc).timestamp() * 1000)) / 1000.0,
+                        tz=timezone.utc,
+                    ).isoformat(),
+                }
+
+    rtdb_map = await read_rtdb_live_buses()
+    fs_docs = await firestore_list_collection("live_buses", page_size=200)
+    _absorb_firebase_map(list(rtdb_map.items()))
+    _absorb_firebase_map([
+        (str(doc.get("bus_id") or doc.get("_doc_id") or ""), doc) for doc in fs_docs
+    ])
+
+    for bus_id in ended_buses:
+        if bus_id not in manager.get_all_active_locations():
+            merged.pop(bus_id, None)
+
+    return merged
 
 
 # ─── REST: Trip History & Reporting ─────────────────────────
