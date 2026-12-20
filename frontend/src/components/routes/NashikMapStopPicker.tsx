@@ -5,6 +5,7 @@ import 'leaflet/dist/leaflet.css';
 import { Layers, Loader2, MapPin, Search, X } from 'lucide-react';
 import {
   CURATED_NASHIK_LANDMARKS,
+  fetchNearbyNashikLandmarks,
   getNearbyNashikLandmarks,
   type NashikLandmarkSuggestion,
   reverseLookupLandmark,
@@ -109,10 +110,23 @@ export function NashikMapStopPicker({
   const [suggestions, setSuggestions] = useState<NashikLandmarkSuggestion[]>(
     CURATED_NASHIK_LANDMARKS.slice(0, 10)
   );
+  const [nearbySpots, setNearbySpots] = useState<NashikLandmarkSuggestion[]>(() =>
+    getNearbyNashikLandmarks(latitude, longitude, 10)
+  );
   const [showDropdown, setShowDropdown] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [isReverseGeocoding, setIsReverseGeocoding] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchNearbyNashikLandmarks(latitude, longitude, 10).then((items) => {
+      if (active) setNearbySpots(items);
+    });
+    return () => {
+      active = false;
+    };
+  }, [latitude, longitude]);
 
   useEffect(() => {
     return () => {
@@ -161,7 +175,6 @@ export function NashikMapStopPicker({
   const polylinePoints = existingStops.map(
     (s) => [s.latitude, s.longitude] as [number, number]
   );
-  const nearbySpots = getNearbyNashikLandmarks(latitude, longitude, 10);
   const tileConfig = TILE_URLS[layerMode];
 
   return (

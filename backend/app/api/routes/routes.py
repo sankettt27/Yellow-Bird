@@ -8,7 +8,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.geocoding import reverse_geocode, search_nashik_landmarks
+from app.core.geocoding import nearby_nashik_landmarks, reverse_geocode, search_nashik_landmarks
 from app.models.route import Route, BusStop, RouteStop
 from app.models.user import User
 from app.models.enums import UserRole, RouteStatus
@@ -143,6 +143,16 @@ async def reverse_landmark_lookup(
 ):
     """Suggest the nearest landmark/locality name for manual map coordinates."""
     return await reverse_geocode(lat, lng)
+
+
+@router.get("/landmarks/nearby")
+async def nearby_landmarks_lookup(
+    lat: float = Query(..., ge=-90, le=90),
+    lng: float = Query(..., ge=-180, le=180),
+    current_user: User = Depends(get_current_user),
+):
+    """Return nearby real Google Places landmarks around manual map coordinates."""
+    return await nearby_nashik_landmarks(lat, lng)
 
 
 @router.patch("/{route_id}", response_model=RouteResponse)

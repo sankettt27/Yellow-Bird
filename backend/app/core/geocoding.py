@@ -7,6 +7,8 @@ import logging
 import asyncio
 from urllib.parse import quote
 
+from app.core.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 # Use httpx for async HTTP requests (we'll fall back to urllib if not available)
@@ -23,29 +25,24 @@ USER_AGENT = "YellowBird-SchoolBusTracker/1.0"
 async def reverse_geocode(lat: float, lng: float) -> dict:
     """
     Reverse geocode coordinates into a human-friendly location.
-    
-    Returns:
-        {
-            "landmark": "Near ABC Temple" or None,
-            "street": "College Road" or None,
-            "locality": "Sector 42" or None,
-            "city": "Nashik" or None,
-            "state": "Maharashtra" or None,
-            "postal_code": "422101" or None,
-            "display_name": "Full address string",
-            "name": "Auto-generated stop name"
-        }
-    
-    Falls back gracefully if Nominatim is unavailable.
+    Prefers Google Places (New) nearby landmark lookup when GOOGLE_MAPS_API_KEY is
+    configured, falling back to Nominatim cleanly.
     """
+    google_landmark = await _nearest_google_landmark(lat, lng)
     try:
         if HAS_HTTPX:
-            return await _geocode_httpx(lat, lng)
+            base = await _geocode_httpx(lat, lng)
         else:
-            return await _geocode_urllib(lat, lng)
+            base = await _geocode_urllib(lat, lng)
     except Exception as e:
         logger.warning(f"Reverse geocoding failed for ({lat}, {lng}): {e}")
-        return _fallback_result(lat, lng)
+        base = _fallback_result(lat, lng)
+
+    if google_landmark and not base.get("landmark"):
+        base["landmark"] = google_landmark
+        if not str(base.get("name") or "").lower().startswith("near "):
+            base["name"] = f"Near {google_landmark}"
+    return base
 
 
 async def _geocode_httpx(lat: float, lng: float) -> dict:
@@ -184,6 +181,142 @@ def _fallback_result(lat: float, lng: float) -> dict:
 
 
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+PLACES_TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
+PLACES_NEARBY_SEARCH_URL = "https://places.googleapis.com/v1/places:searchNearby"
+
+
+async def _nearest_google_landmark(lat: float, lng: float) -> str | None:
+    api_key = (get_settings().GOOGLE_MAPS_API_KEY or "").strip()
+    if not api_key or not HAS_HTTPX:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            resp = await client.post(
+                PLACES_NEARBY_SEARCH_URL,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Goog-Api-Key": api_key,
+                    "X-Goog-FieldMask": "places.displayName,places.location",
+                },
+                json={
+                    "locationRestriction": {
+                        "circle": {
+                            "center": {"latitude": lat, "longitude": lng},
+                            "radius": 180.0,
+                        }
+                    },
+                    "maxResultCount": 3,
+                    "regionCode": "IN",
+                },
+            )
+            if resp.status_code == 200:
+                places = resp.json().get("places") or []
+                for p in places:
+                    name = ((p.get("displayName") or {}).get("text") or "").strip()
+                    if name:
+                        return name
+    except Exception as exc:
+        logger.debug("Google Places nearby lookup skipped for (%s, %s): %s", lat, lng, exc)
+    return None
+
+
+async def _search_google_places_nashik(query: str) -> list[dict]:
+    api_key = (get_settings().GOOGLE_MAPS_API_KEY or "").strip()
+    if not api_key or not HAS_HTTPX:
+        return []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.post(
+                PLACES_TEXT_SEARCH_URL,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Goog-Api-Key": api_key,
+                    "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location",
+                },
+                json={
+                    "textQuery": query,
+                    "locationBias": {
+                        "circle": {
+                            "center": {"latitude": 19.9975, "longitude": 73.7898},
+                            "radius": 65000.0,
+                        }
+                    },
+                    "maxResultCount": 8,
+                    "regionCode": "IN",
+                },
+            )
+            if resp.status_code != 200:
+                return []
+            out: list[dict] = []
+            for p in resp.json().get("places") or []:
+                loc = p.get("location") or {}
+                lat = loc.get("latitude")
+                lng = loc.get("longitude")
+                name = ((p.get("displayName") or {}).get("text") or "").strip()
+                if not name or lat is None or lng is None:
+                    continue
+                addr = str(p.get("formattedAddress") or "").strip()
+                is_nashik = (19.45 <= float(lat) <= 20.85 and 73.25 <= float(lng) <= 74.95) or ("nashik" in addr.lower())
+                out.append({
+                    "name": name,
+                    "subtitle": addr[:120] or "Nashik, Maharashtra",
+                    "latitude": float(lat),
+                    "longitude": float(lng),
+                    "is_nashik_priority": is_nashik,
+                })
+            return out
+    except Exception as exc:
+        logger.warning("Google Places text search failed for %r: %s", query, exc)
+        return []
+
+
+async def nearby_nashik_landmarks(lat: float, lng: float) -> list[dict]:
+    """Fetch nearby Google Places (New) landmarks around (lat, lng) when configured."""
+    api_key = (get_settings().GOOGLE_MAPS_API_KEY or "").strip()
+    if not api_key or not HAS_HTTPX:
+        return []
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.post(
+                PLACES_NEARBY_SEARCH_URL,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Goog-Api-Key": api_key,
+                    "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location",
+                },
+                json={
+                    "locationRestriction": {
+                        "circle": {
+                            "center": {"latitude": lat, "longitude": lng},
+                            "radius": 900.0,
+                        }
+                    },
+                    "maxResultCount": 10,
+                    "regionCode": "IN",
+                },
+            )
+            if resp.status_code != 200:
+                return []
+            out: list[dict] = []
+            for p in resp.json().get("places") or []:
+                loc = p.get("location") or {}
+                plat = loc.get("latitude")
+                plng = loc.get("longitude")
+                name = ((p.get("displayName") or {}).get("text") or "").strip()
+                if not name or plat is None or plng is None:
+                    continue
+                addr = str(p.get("formattedAddress") or "").strip()
+                out.append({
+                    "name": name,
+                    "subtitle": addr[:120] or "Nashik, Maharashtra",
+                    "latitude": float(plat),
+                    "longitude": float(plng),
+                    "is_nashik_priority": True,
+                })
+            return out
+    except Exception as exc:
+        logger.debug("Google Places nearby list failed for (%s, %s): %s", lat, lng, exc)
+        return []
 
 
 async def search_nashik_landmarks(query: str) -> list[dict]:
@@ -191,6 +324,11 @@ async def search_nashik_landmarks(query: str) -> list[dict]:
     clean = (query or "").strip()
     if not clean:
         return []
+
+    google_results = await _search_google_places_nashik(clean)
+    if google_results:
+        google_results.sort(key=lambda r: (0 if r["is_nashik_priority"] else 1))
+        return google_results
 
     params = {
         "q": f"{clean}, Nashik, Maharashtra, India",

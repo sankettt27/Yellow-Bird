@@ -127,6 +127,33 @@ export function getNearbyNashikLandmarks(
     .slice(0, limit);
 }
 
+export async function fetchNearbyNashikLandmarks(
+  latitude: number,
+  longitude: number,
+  limit = 10
+): Promise<NashikLandmarkSuggestion[]> {
+  const local = getNearbyNashikLandmarks(latitude, longitude, Math.min(limit, 6));
+  const combined = [...local];
+  try {
+    const res = await api.get<NashikLandmarkSuggestion[]>('/routes/landmarks/nearby', {
+      params: { lat: latitude, lng: longitude },
+    });
+    const remote = Array.isArray(res.data) ? res.data : [];
+    for (const item of remote) {
+      const dup = combined.some(
+        (existing) =>
+          existing.name.toLowerCase() === item.name.toLowerCase() ||
+          (Math.abs(existing.latitude - item.latitude) < 0.0008 &&
+            Math.abs(existing.longitude - item.longitude) < 0.0008)
+      );
+      if (!dup) combined.push(item);
+    }
+  } catch {
+    // Fallback gracefully to local nearby curated Nashik landmarks.
+  }
+  return combined.slice(0, limit);
+}
+
 export async function searchNashikLandmarks(rawQuery: string): Promise<NashikLandmarkSuggestion[]> {
   const q = rawQuery.trim();
   if (!q) {
