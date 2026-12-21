@@ -50,6 +50,7 @@ export function BusesPage() {
       const res = await api.get(`/buses?${params}`);
       return res.data;
     },
+    refetchInterval: 10000,
   });
 
   const createBus = useMutation({

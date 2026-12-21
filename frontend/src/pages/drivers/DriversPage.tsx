@@ -44,6 +44,7 @@ export function DriversPage() {
       const res = await api.get(`/drivers?${params}`);
       return res.data;
     },
+    refetchInterval: 10000,
   });
 
   // Fetch buses for the assign bus dropdown
@@ -53,6 +54,7 @@ export function DriversPage() {
       const res = await api.get('/buses?page=1&page_size=100');
       return res.data;
     },
+    refetchInterval: 10000,
   });
   const busesList = busesData?.items ?? [];
 

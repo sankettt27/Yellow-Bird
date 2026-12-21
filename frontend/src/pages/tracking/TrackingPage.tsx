@@ -143,7 +143,7 @@ export function TrackingPage() {
       const res = await api.get('/buses?page=1&page_size=100');
       return res.data.items as Bus[];
     },
-    refetchInterval: 30000,
+    refetchInterval: 10000,
   });
   const buses = busesData ?? [];
 

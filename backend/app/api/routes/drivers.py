@@ -4,18 +4,21 @@ Driver management CRUD routes + interconnection endpoints.
 
 import math
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.firebase_sync import schedule_firebase_sync
 from app.models.driver import Driver
 from app.models.user import User
 from app.models.student import Student
 from app.models.parent import Parent
 from app.models.bus import Bus
 from app.models.route import Route, RouteStop
-from app.models.enums import UserRole
+from app.models.trip import Trip
+from app.models.enums import BusStatus, DriverStatus, TripStatus, UserRole
 from app.schemas import (
     DriverCreate, DriverUpdate, DriverResponse, PaginatedResponse,
     DriverRegistrationRequest, DriverConnectionsResponse, DriverStudentInfo,
@@ -227,15 +230,12 @@ async def get_my_connections(
     )
 
 
-@router.get("/workspace")
-async def get_driver_workspace(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Live PostgreSQL workspace payload for Driver APK (mirrors driver_views/{uid})."""
-    if current_user.role != UserRole.DRIVER:
-        raise HTTPException(status_code=403, detail="Not a driver")
+class DriverAssignmentSelectRequest(BaseModel):
+    bus_id: str | None = None
+    route_id: str | None = None
 
+
+async def _build_driver_workspace_payload(db: AsyncSession, current_user: User) -> dict:
     result = await db.execute(
         select(Driver)
         .options(
@@ -255,6 +255,34 @@ async def get_driver_workspace(
     if bus and bus.school_id != current_user.school_id:
         bus = None
     route = bus.assigned_route if bus else None
+
+    active_buses_res = await db.execute(
+        select(Bus)
+        .options(selectinload(Bus.assigned_route))
+        .where(
+            Bus.school_id == current_user.school_id,
+            or_(
+                Bus.status == BusStatus.ACTIVE,
+                Bus.id == (bus.id if bus else ""),
+            ),
+        )
+        .order_by(Bus.bus_number.asc())
+    )
+    authorized_buses = []
+    for b in active_buses_res.scalars().all():
+        if b.status != BusStatus.ACTIVE and not (bus and b.id == bus.id and b.status == BusStatus.ON_TRIP):
+            continue
+        authorized_buses.append({
+            "id": b.id,
+            "school_id": b.school_id,
+            "bus_number": b.bus_number,
+            "registration_number": b.registration_number,
+            "model": b.model,
+            "capacity": b.capacity,
+            "assigned_route_id": b.assigned_route_id,
+            "route_name": b.assigned_route.name if b.assigned_route else None,
+            "status": b.status.value,
+        })
 
     route_stops = []
     if route and route.route_stops:
@@ -348,6 +376,7 @@ async def get_driver_workspace(
                 "model": bus.model,
                 "capacity": bus.capacity,
                 "assigned_route_id": bus.assigned_route_id,
+                "route_name": route.name if route else None,
                 "status": bus.status.value,
             }
             if bus
@@ -364,6 +393,7 @@ async def get_driver_workspace(
             if route
             else None
         ),
+        "authorized_buses": authorized_buses,
         "authorized_routes": authorized_routes,
         "connections": {
             "driver_name": current_user.full_name,
@@ -373,6 +403,87 @@ async def get_driver_workspace(
         },
         "parent_user_ids": sorted(parent_user_ids),
     }
+
+
+@router.get("/workspace")
+async def get_driver_workspace(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Live PostgreSQL workspace payload for Driver APK (mirrors driver_views/{uid})."""
+    if current_user.role != UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Not a driver")
+    return await _build_driver_workspace_payload(db, current_user)
+
+
+@router.post("/select-assignment")
+async def select_driver_assignment(
+    payload: DriverAssignmentSelectRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Simultaneously update driver's selected active bus and/or selected route in PostgreSQL & Firebase."""
+    if current_user.role != UserRole.DRIVER:
+        raise HTTPException(status_code=403, detail="Only drivers can select active bus/route")
+    if not payload.bus_id and not payload.route_id:
+        raise HTTPException(status_code=400, detail="Select an active bus or route")
+
+    drv_res = await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+    driver = drv_res.scalar_one_or_none()
+    if not driver:
+        raise HTTPException(status_code=404, detail="Driver profile not found")
+
+    # Block bus switch while this driver already has an in-progress trip.
+    my_trip_res = await db.execute(
+        select(Trip).where(Trip.driver_id == driver.id, Trip.status == TripStatus.IN_PROGRESS).limit(1)
+    )
+    my_active_trip = my_trip_res.scalar_one_or_none()
+
+    target_bus: Bus | None = None
+    if payload.bus_id:
+        if my_active_trip and my_active_trip.bus_id != payload.bus_id:
+            raise HTTPException(status_code=409, detail="End the current active trip before switching buses")
+        target_bus = await db.get(Bus, payload.bus_id)
+        if not target_bus or target_bus.school_id != current_user.school_id:
+            raise HTTPException(status_code=404, detail="Active bus not found in this school")
+        if target_bus.status != BusStatus.ACTIVE and not (my_active_trip and my_active_trip.bus_id == target_bus.id):
+            raise HTTPException(status_code=400, detail="Only active buses can be selected")
+
+        other_trip_res = await db.execute(
+            select(Trip)
+            .where(
+                Trip.bus_id == target_bus.id,
+                Trip.driver_id != driver.id,
+                Trip.status == TripStatus.IN_PROGRESS,
+            )
+            .limit(1)
+        )
+        if other_trip_res.scalar_one_or_none():
+            raise HTTPException(status_code=409, detail="This bus is currently on an active trip with another driver")
+
+        previous_drivers_res = await db.execute(
+            select(Driver).where(Driver.assigned_bus_id == target_bus.id, Driver.id != driver.id)
+        )
+        for prev_drv in previous_drivers_res.scalars().all():
+            prev_drv.assigned_bus_id = None
+
+        driver.assigned_bus_id = target_bus.id
+        if driver.status == DriverStatus.OFFLINE:
+            driver.status = DriverStatus.AVAILABLE
+    elif driver.assigned_bus_id:
+        target_bus = await db.get(Bus, driver.assigned_bus_id)
+
+    if payload.route_id:
+        if not target_bus:
+            raise HTTPException(status_code=400, detail="Select an active bus first")
+        route = await db.get(Route, payload.route_id)
+        if not route or not route.is_active or route.school_id != current_user.school_id:
+            raise HTTPException(status_code=400, detail="Selected route is unavailable or inactive")
+        target_bus.assigned_route_id = route.id
+
+    await db.commit()
+    schedule_firebase_sync()
+    return await _build_driver_workspace_payload(db, current_user)
 
 
 @router.get("/{driver_id}", response_model=DriverResponse)

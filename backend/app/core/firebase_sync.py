@@ -189,6 +189,47 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
         ))
 
     # Both operators share the portal; only Driver rows identify daily drivers.
+    from app.models.enums import BusStatus as _BusStatus
+
+    active_buses_by_school: dict[str, list[dict[str, Any]]] = {}
+    for b in sorted(buses, key=lambda item: item.bus_number):
+        if b.status == _BusStatus.ACTIVE:
+            active_buses_by_school.setdefault(b.school_id, []).append({
+                "id": b.id,
+                "school_id": b.school_id,
+                "bus_number": b.bus_number,
+                "registration_number": b.registration_number,
+                "model": b.model,
+                "capacity": b.capacity,
+                "assigned_route_id": b.assigned_route_id,
+                "route_name": b.assigned_route.name if b.assigned_route else None,
+                "status": b.status.value,
+            })
+
+    active_routes_by_school: dict[str, list[dict[str, Any]]] = {}
+    for r in routes:
+        if not r.is_active:
+            continue
+        r_stops = [
+            {
+                "stop_id": rs.stop.id,
+                "name": rs.stop.name,
+                "latitude": rs.stop.latitude,
+                "longitude": rs.stop.longitude,
+                "sequence_order": rs.sequence_order,
+                "landmark": rs.stop.landmark,
+            }
+            for rs in sorted(r.route_stops or [], key=lambda x: x.sequence_order)
+            if rs.stop
+        ]
+        active_routes_by_school.setdefault(r.school_id, []).append({
+            "id": r.id,
+            "name": r.name,
+            "version": r.version or 1,
+            "is_active": True,
+            "stops": r_stops,
+        })
+
     assignments = (await db.execute(select(CoordinatorAssignment))).scalars().all()
     users_by_id = {u.id: u for u in users}
     operators = [(d.user, d.assigned_bus_id, d) for d in drivers if d.user]
@@ -274,6 +315,8 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
                 "route_name": route.name if route else None,
                 "students": conn_students,
             },
+            "authorized_buses": active_buses_by_school.get(operator.school_id or "", []),
+            "authorized_routes": active_routes_by_school.get(operator.school_id or "", []),
             "parent_user_ids": sorted(parent_user_ids),
             "updated_at_ms": now_ms,
         }
