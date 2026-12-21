@@ -11,6 +11,7 @@ import base64
 import json
 import logging
 import time
+import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -510,15 +511,11 @@ async def read_coordinator_submissions(user_id: str) -> list[dict[str, Any]]:
             params["pageToken"] = page["nextPageToken"]
 
 
-async def verify_firebase_id_token(id_token: str) -> str | None:
-    """Verify a Firebase client ID token via Identity Toolkit lookup and return its UID."""
+async def firebase_lookup_id_token(id_token: str) -> dict[str, Any] | None:
+    """Verify a Firebase client ID token via Identity Toolkit lookup and return its user record."""
     token = (id_token or "").strip()
     if len(token) < 20 or "." not in token:
         return None
-    now = time.time()
-    cached = _FIREBASE_ID_CACHE.get(token)
-    if cached and cached[1] > now:
-        return cached[0]
 
     sa = _load_service_account()
     access_token = await _get_google_access_token() if sa else None
@@ -541,15 +538,146 @@ async def verify_firebase_id_token(id_token: str) -> str | None:
             users = res.json().get("users") or []
             if not users or users[0].get("disabled"):
                 return None
-            uid = users[0].get("localId")
-            if isinstance(uid, str) and uid:
-                if len(_FIREBASE_ID_CACHE) > 256:
-                    _FIREBASE_ID_CACHE.clear()
-                _FIREBASE_ID_CACHE[token] = (uid, now + 60.0)
-                return uid
+            return users[0]
     except Exception as exc:
         logger.warning("Firebase ID token lookup warning: %s", exc)
     return None
+
+
+async def verify_firebase_id_token(id_token: str) -> str | None:
+    """Verify a Firebase client ID token via Identity Toolkit lookup and return its UID."""
+    token = (id_token or "").strip()
+    if len(token) < 20 or "." not in token:
+        return None
+    now = time.time()
+    cached = _FIREBASE_ID_CACHE.get(token)
+    if cached and cached[1] > now:
+        return cached[0]
+
+    user = await firebase_lookup_id_token(token)
+    uid = user.get("localId") if user else None
+    if isinstance(uid, str) and uid:
+        if len(_FIREBASE_ID_CACHE) > 256:
+            _FIREBASE_ID_CACHE.clear()
+        _FIREBASE_ID_CACHE[token] = (uid, now + 60.0)
+        return uid
+    return None
+
+
+async def firebase_lookup_user_by_email(email: str) -> dict[str, Any] | None:
+    """Look up a Firebase Authentication account by email using Service Account credentials."""
+    clean_email = (email or "").strip().lower()
+    if not clean_email:
+        return None
+    sa = _load_service_account()
+    access_token = await _get_google_access_token() if sa else None
+    if not sa or not access_token:
+        return None
+    project = _get_project_id(sa)
+    if not project:
+        return None
+
+    url = f"https://identitytoolkit.googleapis.com/v1/projects/{project}/accounts:lookup"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.post(
+                url,
+                json={"email": [clean_email]},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if res.status_code != 200:
+                return None
+            users = res.json().get("users") or []
+            return users[0] if users else None
+    except Exception as exc:
+        logger.warning("Firebase email lookup warning: %s", exc)
+    return None
+
+
+async def firebase_verify_password(email: str, password: str) -> dict[str, Any] | None:
+    """Verify email/password directly against Firebase Identity Toolkit."""
+    clean_email = (email or "").strip().lower()
+    api_key = (get_settings().FIREBASE_WEB_API_KEY or "").strip()
+    if not clean_email or not password or not api_key:
+        return None
+
+    url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={api_key}"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.post(
+                url,
+                json={
+                    "email": clean_email,
+                    "password": password,
+                    "returnSecureToken": True,
+                },
+            )
+            if res.status_code == 200:
+                return res.json()
+    except Exception as exc:
+        logger.warning("Firebase password verify warning: %s", exc)
+    return None
+
+
+async def firebase_send_password_reset_email(email: str) -> bool:
+    """Send a Firebase-hosted password reset email via Identity Toolkit sendOobCode."""
+    clean_email = (email or "").strip().lower()
+    api_key = (get_settings().FIREBASE_WEB_API_KEY or "").strip()
+    if not clean_email or not api_key:
+        return False
+
+    url = f"https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={api_key}"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            res = await client.post(
+                url,
+                json={
+                    "requestType": "PASSWORD_RESET",
+                    "email": clean_email,
+                },
+            )
+            if res.status_code == 200:
+                return True
+            logger.warning(
+                "Firebase sendOobCode PASSWORD_RESET failed (%s): %s",
+                res.status_code,
+                res.text[:250],
+            )
+    except Exception as exc:
+        logger.warning("Firebase sendOobCode PASSWORD_RESET exception: %s", exc)
+    return False
+
+
+async def firebase_prepare_pending_email_user(email: str, password_hash: str) -> str | None:
+    """
+    Create or reset an unverified pending Firebase Auth user for school admin onboarding.
+    Returns its temporary UID so the client can sign in via Custom Token and trigger
+    native Firebase sendEmailVerification().
+    """
+    clean_email = (email or "").strip().lower()
+    if not clean_email or not password_hash:
+        return None
+
+    existing = await firebase_lookup_user_by_email(clean_email)
+    if existing and existing.get("localId"):
+        await firebase_auth_delete_user(existing["localId"])
+
+    pending_uid = f"pending-{uuid.uuid4().hex[:24]}"
+    pw_b64 = base64.b64encode(password_hash.encode("utf-8")).decode("ascii")
+    ok = await firebase_auth_batch_upsert(
+        [
+            {
+                "localId": pending_uid,
+                "email": clean_email,
+                "emailVerified": False,
+                "displayName": "School Administrator",
+                "disabled": False,
+                "passwordHash": pw_b64,
+                "customAttributes": json.dumps({"role": "pending_school_admin"}),
+            }
+        ]
+    )
+    return pending_uid if ok else None
 
 
 async def sync_live_bus_to_firebase(bus_id: str, payload: dict[str, Any]) -> bool:

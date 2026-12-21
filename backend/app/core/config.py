@@ -37,15 +37,21 @@ class Settings(BaseSettings):
     PASSWORD_RESET_EXPIRE_MINUTES: int = 15
     FRONTEND_URL: str = "http://localhost:5173"
 
-    # SMTP Email (Configured via .env or cloud environment variables)
+    # SMTP & Transactional Email (Configured via .env or cloud environment variables)
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM_EMAIL: str = ""
+    EMAIL_FROM: str = ""
+    BREVO_API_KEY: str = ""
+    RESEND_API_KEY: str = ""
+    EMAIL_RELAY_URL: str = ""
+    EMAIL_RELAY_SECRET: str = ""
 
     # Firebase Admin Bridge (for Mobile APK Custom Auth, FCM Push & Firestore sync)
     FIREBASE_PROJECT_ID: str = "yellowbird-bustracker"
+    FIREBASE_WEB_API_KEY: str = "AIzaSyDNZXlgYGIHsLuN3QQA3HBj8qUAll-_HRc"
     FIREBASE_RTDB_URL: str = "https://yellowbird-bustracker-default-rtdb.asia-southeast1.firebasedatabase.app"
     FIREBASE_SERVICE_ACCOUNT_JSON: str = ""
     FIREBASE_CREDENTIALS_PATH: str = ""

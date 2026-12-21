@@ -39,7 +39,11 @@ export function ForgotPasswordPage() {
       if (isMobileRuntime()) {
         await firebaseSendResetEmail(data.email);
       } else {
-        await api.post('/auth/forgot-password', { email: data.email });
+        try {
+          await api.post('/auth/forgot-password', { email: data.email });
+        } catch {
+          await firebaseSendResetEmail(data.email);
+        }
       }
       setIsSuccess(true);
     } catch (err: any) {
@@ -154,11 +158,11 @@ export function ForgotPasswordPage() {
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white mb-2">Check Your Email</h1>
               <p className="text-gray-500 dark:text-gray-400 text-sm sm:text-base mb-6 leading-relaxed">
-                If an account exists with that email address, we've sent a password reset link. Please check your inbox and spam folder.
+                If an account exists with that email address, Firebase has sent a password reset link. Please check your inbox and spam/junk folder.
               </p>
               <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20">
                 <p className="text-sm text-amber-700 dark:text-amber-400">
-                  <strong>Tip:</strong> The reset link expires in 15 minutes. If you don't receive an email, try again or contact your school administrator.
+                  <strong>Tip:</strong> Click the reset link in your email to set a new password, then return here to sign in. Check Spam/Junk if it doesn't appear within a minute.
                 </p>
               </div>
               <Link

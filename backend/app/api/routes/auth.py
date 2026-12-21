@@ -3,13 +3,22 @@ import secrets
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from app.core.database import get_db
 from app.core.config import get_settings
 from app.core.security import hash_password, verify_password, create_access_token
 from app.core.email import send_password_reset_email, send_otp_email
-from app.core.firebase_bridge import create_firebase_custom_token
+from app.core.firebase_bridge import (
+    create_firebase_custom_token,
+    firebase_auth_batch_upsert,
+    firebase_lookup_id_token,
+    firebase_lookup_user_by_email,
+    firebase_prepare_pending_email_user,
+    firebase_send_password_reset_email,
+    firebase_verify_password,
+)
+from app.core.firebase_sync import _user_to_auth_record, schedule_firebase_sync
 from app.models.user import User
 from app.models.driver import Driver
 from app.models.parent import Parent
@@ -20,6 +29,7 @@ from app.schemas import (
     LoginRequest, TokenResponse, UserCreate, UserResponse, UserUpdate,
     ForgotPasswordRequest, ResetPasswordRequest,
     SendEmailOTPRequest, VerifyEmailOTPRequest, RegisterSchoolRequest,
+    FirebasePrepareSchoolEmailRequest, FirebaseCompleteSchoolRegistrationRequest,
 )
 from app.api.deps import get_current_user
 
@@ -31,15 +41,28 @@ EMAIL_OTP_STORE: dict[str, dict] = {}
 
 @router.post("/login", response_model=TokenResponse)
 async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
-    """Authenticate a user with email and password."""
-    result = await db.execute(select(User).where(User.email == data.email))
+    """Authenticate a user with email and password (with Firebase reset-password sync)."""
+    email_clean = data.email.strip().lower()
+    result = await db.execute(select(User).where(func.lower(User.email) == email_clean))
     user = result.scalar_one_or_none()
 
-    if not user or not verify_password(data.password, user.password_hash):
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password. Please check your credentials and try again.",
         )
+
+    if not verify_password(data.password, user.password_hash):
+        fb_user = await firebase_verify_password(user.email, data.password)
+        fb_email = (fb_user.get("email") or "").strip().lower() if fb_user else ""
+        if fb_user and fb_email == user.email.strip().lower() and user.is_active:
+            # User reset their password via Firebase Authentication — keep PostgreSQL in sync
+            user.password_hash = hash_password(data.password)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password. Please check your credentials and try again.",
+            )
 
     if not user.is_active:
         raise HTTPException(
@@ -155,47 +178,57 @@ async def update_profile(
 @router.post("/forgot-password")
 async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
     """
-    Request a password reset email.
+    Request a password reset email via Firebase Authentication (with email relay fallback).
     Always returns success to prevent email enumeration.
     """
     settings = get_settings()
+    email_clean = data.email.strip().lower()
 
-    # Look up user
-    result = await db.execute(select(User).where(User.email == data.email))
+    # Look up user case-insensitively
+    result = await db.execute(select(User).where(func.lower(User.email) == email_clean))
     user = result.scalar_one_or_none()
 
     if user and user.is_active:
-        # Invalidate any existing unused tokens for this user
-        existing_tokens = await db.execute(
-            select(PasswordResetToken).where(
-                PasswordResetToken.user_id == user.id,
-                PasswordResetToken.used == False,
+        # Ensure user exists in Firebase Auth without overwriting an already-reset Firebase password
+        existing_fb = await firebase_lookup_user_by_email(user.email)
+        if not existing_fb:
+            rec = _user_to_auth_record(user)
+            if rec:
+                await firebase_auth_batch_upsert([rec])
+
+        fb_sent = await firebase_send_password_reset_email(user.email)
+
+        if not fb_sent:
+            # Invalidate any existing unused tokens for this user
+            existing_tokens = await db.execute(
+                select(PasswordResetToken).where(
+                    PasswordResetToken.user_id == user.id,
+                    PasswordResetToken.used == False,
+                )
             )
-        )
-        for old_token in existing_tokens.scalars().all():
-            old_token.used = True
+            for old_token in existing_tokens.scalars().all():
+                old_token.used = True
 
-        # Generate a new secure token
-        token = secrets.token_urlsafe(48)
-        from datetime import timedelta
-        expires_at = datetime.now(timezone.utc) + timedelta(
-            minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES
-        )
+            # Generate a new secure token
+            token = secrets.token_urlsafe(48)
+            expires_at = datetime.now(timezone.utc) + timedelta(
+                minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES
+            )
 
-        reset_token = PasswordResetToken(
-            user_id=user.id,
-            token=token,
-            expires_at=expires_at,
-        )
-        db.add(reset_token)
-        await db.flush()
+            reset_token = PasswordResetToken(
+                user_id=user.id,
+                token=token,
+                expires_at=expires_at,
+            )
+            db.add(reset_token)
+            await db.flush()
 
-        # Send the email (or log to console in dev mode)
-        await send_password_reset_email(
-            email=user.email,
-            user_name=user.full_name,
-            reset_token=token,
-        )
+            # Send the email via SMTP / relay fallback
+            await send_password_reset_email(
+                email=user.email,
+                user_name=user.full_name,
+                reset_token=token,
+            )
 
     # Always return success (prevents email enumeration)
     return {"message": "If an account exists with that email, a password reset link has been sent."}
@@ -432,11 +465,158 @@ async def register_new_school_and_admin(
     # Consume the OTP so it cannot be reused
     EMAIL_OTP_STORE.pop(email_clean, None)
 
-    # Issue 365-day access token
+    # Issue 365-day access token + Firebase custom token
     token = create_access_token(data={"sub": user.id, "role": user.role.value})
+    firebase_token = create_firebase_custom_token(
+        uid=user.id,
+        role=user.role.value,
+        school_id=user.school_id,
+    )
+    rec = _user_to_auth_record(user)
+    if rec:
+        await firebase_auth_batch_upsert([rec])
+    schedule_firebase_sync()
 
     return TokenResponse(
         access_token=token,
+        firebase_token=firebase_token,
+        user=UserResponse.model_validate(user),
+    )
+
+
+@router.post("/firebase-register/prepare")
+async def prepare_firebase_school_registration(
+    data: FirebasePrepareSchoolEmailRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Validate email availability for new school registration and mint a temporary
+    Firebase Custom Auth token so the client can trigger native Firebase email verification.
+    """
+    email_clean = data.email.strip().lower()
+    if (
+        not email_clean
+        or " " in email_clean
+        or "@" not in email_clean
+        or "." not in email_clean.split("@", 1)[1]
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a valid email address.",
+        )
+
+    existing = await db.execute(select(User).where(func.lower(User.email) == email_clean))
+    if existing.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email already exists. Please sign in instead.",
+        )
+
+    pending_uid = await firebase_prepare_pending_email_user(
+        email=email_clean,
+        password_hash=hash_password(secrets.token_urlsafe(24)),
+    )
+    if not pending_uid:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Firebase email verification service is temporarily unavailable. Please try again.",
+        )
+
+    custom_token = create_firebase_custom_token(
+        uid=pending_uid,
+        role="pending_school_admin",
+    )
+    if not custom_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to initialize Firebase verification session.",
+        )
+
+    return {
+        "email": email_clean,
+        "firebase_custom_token": custom_token,
+    }
+
+
+@router.post(
+    "/firebase-register/complete",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def complete_firebase_school_registration(
+    data: FirebaseCompleteSchoolRegistrationRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Verify a Firebase-verified ID token and create a brand-new isolated School
+    and School Admin User, syncing final credentials and claims back to Firebase.
+    """
+    fb_user = await firebase_lookup_id_token(data.firebase_id_token)
+    if not fb_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Firebase verification session. Please verify your email again.",
+        )
+
+    if not fb_user.get("emailVerified"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your email is not verified yet. Please click the verification link in your inbox first.",
+        )
+
+    email_clean = (fb_user.get("email") or "").strip().lower()
+    if not email_clean or "@" not in email_clean:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verified Firebase account does not contain a valid email address.",
+        )
+
+    existing = await db.execute(select(User).where(func.lower(User.email) == email_clean))
+    if existing.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email already exists. Please sign in instead.",
+        )
+
+    school = School(
+        name=data.school_name.strip(),
+        phone=data.phone.strip() if data.phone else None,
+        email=email_clean,
+        is_active=True,
+        settings={"timezone": "Asia/Kolkata"},
+    )
+    db.add(school)
+    await db.flush()
+
+    user = User(
+        email=email_clean,
+        password_hash=hash_password(data.password),
+        full_name=data.full_name.strip(),
+        phone=data.phone.strip() if data.phone else None,
+        role=UserRole.SCHOOL_ADMIN,
+        school_id=school.id,
+        is_active=True,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+
+    # Replace pending temporary Firebase UID with the real user.id + chosen password hash & claims
+    rec = _user_to_auth_record(user)
+    if rec:
+        await firebase_auth_batch_upsert([rec])
+    schedule_firebase_sync()
+
+    token = create_access_token(data={"sub": user.id, "role": user.role.value})
+    firebase_token = create_firebase_custom_token(
+        uid=user.id,
+        role=user.role.value,
+        school_id=user.school_id,
+    )
+
+    return TokenResponse(
+        access_token=token,
+        firebase_token=firebase_token,
         user=UserResponse.model_validate(user),
     )
 

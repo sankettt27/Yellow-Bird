@@ -507,3 +507,15 @@ class RegisterSchoolRequest(BaseModel):
     school_name: str = Field(..., min_length=2, max_length=255)
     phone: str | None = None
 
+
+class FirebasePrepareSchoolEmailRequest(BaseModel):
+    email: str
+
+
+class FirebaseCompleteSchoolRegistrationRequest(BaseModel):
+    firebase_id_token: str = Field(..., min_length=20)
+    password: str = Field(..., min_length=6)
+    full_name: str = Field(..., min_length=2, max_length=255)
+    school_name: str = Field(..., min_length=2, max_length=255)
+    phone: str | None = None
+
