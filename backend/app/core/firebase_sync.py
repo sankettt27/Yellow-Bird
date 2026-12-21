@@ -23,6 +23,7 @@ from app.core.firebase_bridge import (
     firebase_auth_batch_upsert,
     firebase_auth_delete_user,
     firestore_commit_writes,
+    firestore_upsert_document,
     is_firebase_configured,
 )
 from app.models import (
@@ -38,6 +39,7 @@ from app.models import (
     Trip,
     TripStatus,
     User,
+    UserRole,
 )
 
 logger = logging.getLogger(__name__)
@@ -192,7 +194,7 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
     from app.models.enums import BusStatus as _BusStatus
 
     active_buses_by_school: dict[str, list[dict[str, Any]]] = {}
-    for b in sorted(buses, key=lambda item: item.bus_number):
+    for b in sorted(buses, key=lambda item: item.bus_number or ""):
         if b.status == _BusStatus.ACTIVE:
             active_buses_by_school.setdefault(b.school_id, []).append({
                 "id": b.id,
@@ -233,7 +235,11 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
     assignments = (await db.execute(select(CoordinatorAssignment))).scalars().all()
     users_by_id = {u.id: u for u in users}
     operators = [(d.user, d.assigned_bus_id, d) for d in drivers if d.user]
-    operators.extend((users_by_id[a.user_id], a.bus_id, None) for a in assignments)
+    operators.extend(
+        (users_by_id[a.user_id], a.bus_id, None)
+        for a in assignments
+        if a.user_id in users_by_id
+    )
     for operator, bus_id, d in operators:
         bus = bus_by_id.get(bus_id)
         if bus and bus.school_id != operator.school_id:
@@ -475,6 +481,251 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
         "auth_users": len(auth_records),
         "firestore_docs": len(upserts),
     }
+
+
+async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str, bool]:
+    """
+    Immediately mirror a single user's Auth account, school doc, Firestore `users/{uid}` profile,
+    and role view doc so newly created or logging-in users never fail with 'Profile not synced yet'.
+    """
+    if not is_firebase_configured() or not user:
+        return {"skipped": True}
+
+    now_ms = int(time.time() * 1000)
+
+    # 1. Firebase Auth upsert
+    rec = _user_to_auth_record(user)
+    auth_ok = await firebase_auth_batch_upsert([rec]) if rec else False
+
+    # 2. School document (if scoped to a school)
+    if user.school_id:
+        school = await db.get(School, user.school_id)
+        if school:
+            await firestore_upsert_document(
+                "schools",
+                school.id,
+                {
+                    "id": school.id,
+                    "name": school.name,
+                    "address": school.address,
+                    "city": school.city,
+                    "state": school.state,
+                    "country": school.country,
+                    "phone": school.phone,
+                    "email": school.email,
+                    "logo_url": school.logo_url,
+                    "latitude": school.latitude,
+                    "longitude": school.longitude,
+                    "is_active": bool(school.is_active),
+                    "updated_at_ms": now_ms,
+                },
+            )
+
+    # 3. Core Firestore `users/{uid}` profile (required by mobile signIn)
+    user_ok = await firestore_upsert_document(
+        "users",
+        user.id,
+        {
+            "id": user.id,
+            "school_id": user.school_id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "phone": user.phone,
+            "avatar_url": user.avatar_url,
+            "role": user.role.value,
+            "is_active": bool(user.is_active),
+            "updated_at_ms": now_ms,
+        },
+    )
+
+    # 4. Minimal/hydrated role-specific workspace view
+    if user.role in (UserRole.DRIVER, UserRole.BUS_COORDINATOR):
+        drv = (
+            await db.execute(select(Driver).where(Driver.user_id == user.id))
+        ).scalar_one_or_none()
+        assign = (
+            await db.execute(
+                select(CoordinatorAssignment).where(CoordinatorAssignment.user_id == user.id)
+            )
+        ).scalar_one_or_none()
+        assigned_bus_id = drv.assigned_bus_id if drv else (assign.bus_id if assign else None)
+        bus = (
+            await db.execute(
+                select(Bus)
+                .options(
+                    selectinload(Bus.assigned_route)
+                    .selectinload(Route.route_stops)
+                    .selectinload(RouteStop.stop)
+                )
+                .where(Bus.id == assigned_bus_id)
+            )
+        ).scalar_one_or_none() if assigned_bus_id else None
+        if bus and bus.school_id != user.school_id:
+            bus = None
+        route = bus.assigned_route if bus else None
+        route_stops_list = (
+            [
+                {
+                    "stop_id": rs.stop.id,
+                    "name": rs.stop.name,
+                    "latitude": rs.stop.latitude,
+                    "longitude": rs.stop.longitude,
+                    "sequence_order": rs.sequence_order,
+                }
+                for rs in sorted(route.route_stops or [], key=lambda x: x.sequence_order)
+                if rs.stop
+            ]
+            if route
+            else []
+        )
+
+        from app.models.enums import BusStatus as _BusStatus
+        school_buses = (
+            await db.execute(
+                select(Bus)
+                .options(selectinload(Bus.assigned_route))
+                .where(Bus.school_id == user.school_id, Bus.status == _BusStatus.ACTIVE)
+            )
+        ).scalars().all() if user.school_id else []
+        school_routes = (
+            await db.execute(
+                select(Route)
+                .options(selectinload(Route.route_stops).selectinload(RouteStop.stop))
+                .where(Route.school_id == user.school_id, Route.is_active == True)
+            )
+        ).scalars().all() if user.school_id else []
+
+        authorized_buses = [
+            {
+                "id": b.id,
+                "school_id": b.school_id,
+                "bus_number": b.bus_number,
+                "registration_number": b.registration_number,
+                "model": b.model,
+                "capacity": b.capacity,
+                "assigned_route_id": b.assigned_route_id,
+                "route_name": b.assigned_route.name if b.assigned_route else None,
+                "status": b.status.value,
+            }
+            for b in sorted(school_buses, key=lambda item: item.bus_number or "")
+        ]
+        authorized_routes = [
+            {
+                "id": r.id,
+                "name": r.name,
+                "version": r.version or 1,
+                "is_active": True,
+                "stops": [
+                    {
+                        "stop_id": rs.stop.id,
+                        "name": rs.stop.name,
+                        "latitude": rs.stop.latitude,
+                        "longitude": rs.stop.longitude,
+                        "sequence_order": rs.sequence_order,
+                        "landmark": rs.stop.landmark,
+                    }
+                    for rs in sorted(r.route_stops or [], key=lambda x: x.sequence_order)
+                    if rs.stop
+                ],
+            }
+            for r in school_routes
+        ]
+
+        view_col = "driver_views" if drv else "coordinator_views"
+        await firestore_upsert_document(
+            view_col,
+            user.id,
+            {
+                "driver": {
+                    "id": drv.id if drv else user.id,
+                    "user_id": user.id,
+                    "license_number": drv.license_number if drv else None,
+                    "license_expiry": _iso(drv.license_expiry) if drv else None,
+                    "assigned_bus_id": bus.id if bus else None,
+                    "status": drv.status.value if drv else "available",
+                    "emergency_contact": drv.emergency_contact if drv else None,
+                    "user_name": user.full_name,
+                    "user_phone": user.phone,
+                    "bus_number": bus.bus_number if bus else None,
+                },
+                "bus": (
+                    {
+                        "id": bus.id,
+                        "school_id": bus.school_id,
+                        "bus_number": bus.bus_number,
+                        "registration_number": bus.registration_number,
+                        "model": bus.model,
+                        "capacity": bus.capacity,
+                        "assigned_route_id": bus.assigned_route_id,
+                        "status": bus.status.value,
+                    }
+                    if bus
+                    else None
+                ),
+                "route": (
+                    {
+                        "id": route.id,
+                        "name": route.name,
+                        "stops": route_stops_list,
+                    }
+                    if route
+                    else None
+                ),
+                "connections": {
+                    "driver_name": user.full_name,
+                    "bus_number": bus.bus_number if bus else None,
+                    "route_name": route.name if route else None,
+                    "students": [],
+                },
+                "authorized_buses": authorized_buses,
+                "authorized_routes": authorized_routes,
+                "parent_user_ids": [],
+                "is_active": bool(user.is_active),
+                "updated_at_ms": now_ms,
+            },
+        )
+    elif user.role in (UserRole.STUDENT, UserRole.STAFF):
+        await firestore_upsert_document(
+            "rider_views",
+            user.id,
+            {
+                "user_id": user.id,
+                "role": user.role.value,
+                "full_name": user.full_name,
+                "school_id": user.school_id,
+                "is_active": bool(user.is_active),
+                "updated_at_ms": now_ms,
+            },
+        )
+        await firestore_upsert_document(
+            "parent_views",
+            user.id,
+            {
+                "parent_id": user.id,
+                "parent_user_id": user.id,
+                "parent_name": user.full_name,
+                "children": [],
+                "updated_at_ms": now_ms,
+            },
+        )
+    elif user.role == UserRole.PARENT:
+        parent = (
+            await db.execute(select(Parent).where(Parent.user_id == user.id))
+        ).scalar_one_or_none()
+        if parent:
+            await firestore_upsert_document(
+                "parent_views",
+                user.id,
+                {
+                    "parent_id": parent.id,
+                    "parent_user_id": user.id,
+                    "parent_name": user.full_name,
+                    "children": [],
+                    "updated_at_ms": now_ms,
+                },
+            )
+
+    return {"auth_ok": auth_ok, "user_ok": user_ok}
 
 
 async def _run_sync_background() -> None:

@@ -18,7 +18,11 @@ from app.core.firebase_bridge import (
     firebase_send_password_reset_email,
     firebase_verify_password,
 )
-from app.core.firebase_sync import _user_to_auth_record, schedule_firebase_sync
+from app.core.firebase_sync import (
+    _user_to_auth_record,
+    schedule_firebase_sync,
+    sync_single_user_to_firebase,
+)
 from app.models.user import User
 from app.models.driver import Driver
 from app.models.parent import Parent
@@ -79,6 +83,18 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
         token_data["sid"] = session_id
 
     await db.commit()
+
+    if user.role in (
+        UserRole.BUS_COORDINATOR,
+        UserRole.DRIVER,
+        UserRole.STUDENT,
+        UserRole.STAFF,
+        UserRole.PARENT,
+    ):
+        try:
+            await sync_single_user_to_firebase(db, user)
+        except Exception:
+            pass
 
     token = create_access_token(data=token_data)
     firebase_token = create_firebase_custom_token(

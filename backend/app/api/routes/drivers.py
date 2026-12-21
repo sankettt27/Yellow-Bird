@@ -10,7 +10,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.firebase_sync import schedule_firebase_sync
+from app.core.firebase_sync import schedule_firebase_sync, sync_single_user_to_firebase
 from app.models.driver import Driver
 from app.models.user import User
 from app.models.student import Student
@@ -65,6 +65,12 @@ async def create_driver(
     db.add(new_driver)
     await db.commit()
     await db.refresh(new_driver)
+
+    try:
+        await sync_single_user_to_firebase(db, new_user)
+        schedule_firebase_sync()
+    except Exception:
+        pass
 
     # Load relationship for response
     result = await db.execute(

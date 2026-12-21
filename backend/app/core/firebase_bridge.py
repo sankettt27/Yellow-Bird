@@ -10,6 +10,7 @@ Provides:
 import base64
 import json
 import logging
+import math
 import time
 import uuid
 from functools import lru_cache
@@ -270,6 +271,8 @@ def _to_fs_value(value: Any) -> dict[str, Any]:
     if isinstance(value, int):
         return {"integerValue": str(value)}
     if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return {"nullValue": None}
         return {"doubleValue": value}
     if isinstance(value, list):
         return {"arrayValue": {"values": [_to_fs_value(v) for v in value]}}
@@ -404,12 +407,58 @@ async def firebase_auth_delete_user(local_id: str) -> bool:
         return False
 
 
+async def firestore_upsert_document(
+    collection: str,
+    doc_id: str,
+    data: dict[str, Any],
+) -> bool:
+    """Upsert a single Firestore document directly via REST PATCH."""
+    if not collection or not doc_id:
+        return False
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token:
+        return False
+    project_id = _get_project_id(sa)
+    if not project_id:
+        return False
+
+    doc_url = (
+        f"https://firestore.googleapis.com/v1/projects/{project_id}"
+        f"/databases/(default)/documents/{collection}/{doc_id}"
+    )
+    fields = {str(k): _to_fs_value(v) for k, v in data.items()}
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            res = await client.patch(
+                doc_url,
+                json={"fields": fields},
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+            )
+            if 200 <= res.status_code < 300:
+                return True
+            logger.warning(
+                "Firestore single upsert error (%s/%s %s): %s",
+                collection,
+                doc_id,
+                res.status_code,
+                res.text[:250],
+            )
+    except Exception as exc:
+        logger.warning("Firestore single upsert exception (%s/%s): %s", collection, doc_id, exc)
+    return False
+
+
 async def firestore_commit_writes(
     upserts: list[tuple[str, str, dict[str, Any]]] | None = None,
     deletes: list[tuple[str, str]] | None = None,
 ) -> bool:
     """
-    Batch-write and/or delete Firestore documents via REST documents:commit (chunks of 400).
+    Batch-write and/or delete Firestore documents via REST documents:commit (chunks of 60)
+    with deduplication and automatic single-document fallback if a batch fails.
     Each upsert item is (collection, document_id, fields_dict).
     """
     upserts = upserts or []
@@ -426,31 +475,63 @@ async def firestore_commit_writes(
         return False
 
     base_doc = f"projects/{project_id}/databases/(default)/documents"
-    writes: list[dict[str, Any]] = []
+
+    # Deduplicate writes by document path so Firestore :commit never fails on duplicate targets.
+    dedup_upserts: dict[tuple[str, str], dict[str, Any]] = {}
     for collection, doc_id, data in upserts:
-        writes.append({
-            "update": {
-                "name": f"{base_doc}/{collection}/{doc_id}",
-                "fields": {str(k): _to_fs_value(v) for k, v in data.items()},
-            }
-        })
+        if collection and doc_id:
+            dedup_upserts[(collection, doc_id)] = data
+
+    dedup_deletes: list[tuple[str, str]] = []
+    seen_deletes: set[tuple[str, str]] = set()
     for collection, doc_id in deletes:
-        writes.append({"delete": f"{base_doc}/{collection}/{doc_id}"})
+        key = (collection, doc_id)
+        if collection and doc_id and key not in dedup_upserts and key not in seen_deletes:
+            seen_deletes.add(key)
+            dedup_deletes.append(key)
+
+    upsert_items = list(dedup_upserts.items())
+    writes: list[tuple[str, str, dict[str, Any] | None, dict[str, Any]]] = []
+    for (collection, doc_id), data in upsert_items:
+        writes.append((
+            collection,
+            doc_id,
+            data,
+            {
+                "update": {
+                    "name": f"{base_doc}/{collection}/{doc_id}",
+                    "fields": {str(k): _to_fs_value(v) for k, v in data.items()},
+                }
+            },
+        ))
+    for collection, doc_id in dedup_deletes:
+        writes.append((
+            collection,
+            doc_id,
+            None,
+            {"delete": f"{base_doc}/{collection}/{doc_id}"},
+        ))
 
     commit_url = f"https://firestore.googleapis.com/v1/{base_doc}:commit"
     headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
     ok = True
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            for i in range(0, len(writes), 400):
+            for i in range(0, len(writes), 60):
+                chunk = writes[i : i + 60]
                 res = await client.post(
                     commit_url,
-                    json={"writes": writes[i : i + 400]},
+                    json={"writes": [w[3] for w in chunk]},
                     headers=headers,
                 )
                 if res.status_code >= 400:
                     logger.warning("Firestore commit error (%s): %s", res.status_code, res.text[:250])
                     ok = False
+                    # Fall back to single-document PATCHes so one bad doc never drops healthy docs
+                    for col, did, payload, _ in chunk:
+                        if payload is not None:
+                            if await firestore_upsert_document(col, did, payload):
+                                ok = True
     except Exception as exc:
         logger.warning("Firestore commit exception: %s", exc)
         return False

@@ -18,7 +18,7 @@ from app.models.parent import Parent
 from app.models.enums import UserRole
 from app.schemas import UserCreate, UserUpdate, UserResponse, PaginatedResponse
 from app.api.deps import get_current_user, require_school_admin
-from app.core.firebase_sync import sync_all_to_firebase
+from app.core.firebase_sync import schedule_firebase_sync, sync_single_user_to_firebase
 
 router = APIRouter(prefix="/users", tags=["Users"])
 logger = logging.getLogger(__name__)
@@ -143,6 +143,8 @@ async def create_user(
         if data.role == UserRole.BUS_COORDINATOR:
             raise HTTPException(status_code=500, detail=f"Coordinator assignment setup failed: {type(exc).__name__}") from exc
         raise
+    await db.commit()
+    await db.refresh(user)
     if data.role in (
         UserRole.BUS_COORDINATOR,
         UserRole.DRIVER,
@@ -153,7 +155,8 @@ async def create_user(
         try:
             # Mirror newly provisioned mobile user into Firebase Auth + Firestore
             # immediately so they can log in right after creation.
-            await sync_all_to_firebase(db)
+            await sync_single_user_to_firebase(db, user)
+            schedule_firebase_sync()
         except Exception:
             logger.exception("Immediate Firebase mirror failed for %s (%s)", data.email, data.role)
     return UserResponse.model_validate(user)
@@ -207,10 +210,12 @@ async def update_user(
     for key, value in update_data.items():
         setattr(user, key, value)
 
-    await db.flush()
+    await db.commit()
+    await db.refresh(user)
     if "role" in update_data or "is_active" in update_data:
         try:
-            await sync_all_to_firebase(db)
+            await sync_single_user_to_firebase(db, user)
+            schedule_firebase_sync()
         except Exception:
             logger.exception("Immediate Firebase update mirror failed for %s", user.email)
     return UserResponse.model_validate(user)
@@ -237,8 +242,10 @@ async def deactivate_user(
         raise HTTPException(status_code=403, detail="Access denied")
 
     user.is_active = False
-    await db.flush()
+    await db.commit()
+    await db.refresh(user)
     try:
-        await sync_all_to_firebase(db)
+        await sync_single_user_to_firebase(db, user)
+        schedule_firebase_sync()
     except Exception:
         logger.exception("Immediate Firebase deactivation mirror failed for %s", user.email)
