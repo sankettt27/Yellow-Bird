@@ -306,10 +306,14 @@ def _get_project_id(sa: dict[str, Any]) -> str:
     return get_settings().FIREBASE_PROJECT_ID or sa.get("project_id", "")
 
 
-async def firebase_auth_batch_upsert(users_payload: list[dict[str, Any]]) -> bool:
+async def firebase_auth_batch_upsert(
+    users_payload: list[dict[str, Any]],
+    force_password_update: bool = False,
+) -> bool:
     """
-    Mirror PostgreSQL users (including bcrypt password hashes and custom role claims)
-    into Firebase Authentication using Identity Toolkit accounts:batchCreate.
+    Mirror PostgreSQL users into Firebase Authentication without revoking existing
+    sessions. Existing Firebase users whose email/claims/status match are skipped
+    so active drivers never receive user-token-expired mid-trip.
     """
     if not users_payload:
         return True
@@ -324,6 +328,7 @@ async def firebase_auth_batch_upsert(users_payload: list[dict[str, Any]]) -> boo
 
     url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:batchCreate"
     lookup_url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:lookup"
+    update_url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:update"
     delete_url = f"https://identitytoolkit.googleapis.com/v1/projects/{project_id}/accounts:delete"
     headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
 
@@ -332,9 +337,61 @@ async def firebase_auth_batch_upsert(users_payload: list[dict[str, Any]]) -> boo
         async with httpx.AsyncClient(timeout=20.0) as client:
             for i in range(0, len(users_payload), 100):
                 chunk = users_payload[i : i + 100]
+                batch_create_list: list[dict[str, Any]] = []
+
+                if force_password_update:
+                    batch_create_list = list(chunk)
+                else:
+                    local_ids = [r["localId"] for r in chunk if r.get("localId")]
+                    existing_by_uid: dict[str, dict[str, Any]] = {}
+                    if local_ids:
+                        lk_uid = await client.post(
+                            lookup_url,
+                            json={"localId": local_ids},
+                            headers=headers,
+                        )
+                        if lk_uid.status_code == 200:
+                            for u in lk_uid.json().get("users", []):
+                                if u.get("localId"):
+                                    existing_by_uid[u["localId"]] = u
+
+                    for rec in chunk:
+                        uid = rec.get("localId")
+                        existing = existing_by_uid.get(uid) if uid else None
+                        if not existing:
+                            batch_create_list.append(rec)
+                            continue
+
+                        target_email = (rec.get("email") or "").strip().lower()
+                        existing_email = (existing.get("email") or "").strip().lower()
+                        if target_email != existing_email:
+                            batch_create_list.append(rec)
+                            continue
+
+                        same_disabled = bool(existing.get("disabled")) == bool(rec.get("disabled"))
+                        same_name = (existing.get("displayName") or "") == (rec.get("displayName") or "")
+                        same_claims = (existing.get("customAttributes") or "") == (rec.get("customAttributes") or "")
+                        if same_disabled and same_name and same_claims:
+                            continue
+
+                        # Update metadata/claims/disable state without re-uploading passwordHash
+                        # so active user sessions and refresh tokens stay valid.
+                        upd_payload: dict[str, Any] = {
+                            "localId": uid,
+                            "disableUser": bool(rec.get("disabled")),
+                        }
+                        if rec.get("displayName"):
+                            upd_payload["displayName"] = rec["displayName"]
+                        if rec.get("customAttributes"):
+                            upd_payload["customAttributes"] = rec["customAttributes"]
+                        await client.post(update_url, json=upd_payload, headers=headers)
+
+                if not batch_create_list:
+                    continue
+
                 res = await client.post(
                     url,
-                    json={"hashAlgorithm": "BCRYPT", "users": chunk},
+                    json={"hashAlgorithm": "BCRYPT", "users": batch_create_list},
                     headers=headers,
                 )
                 if res.status_code >= 400:
@@ -352,8 +409,8 @@ async def firebase_auth_batch_upsert(users_payload: list[dict[str, Any]]) -> boo
                 for err_item in errors:
                     idx = err_item.get("index")
                     msg = str(err_item.get("message", ""))
-                    if isinstance(idx, int) and 0 <= idx < len(chunk) and ("DUPLICATE_EMAIL" in msg or "EMAIL_EXISTS" in msg):
-                        rec = chunk[idx]
+                    if isinstance(idx, int) and 0 <= idx < len(batch_create_list) and ("DUPLICATE_EMAIL" in msg or "EMAIL_EXISTS" in msg):
+                        rec = batch_create_list[idx]
                         retry_records.append(rec)
                         if rec.get("email"):
                             conflict_emails.append(rec["email"])

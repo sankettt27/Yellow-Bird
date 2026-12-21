@@ -620,7 +620,7 @@ async def complete_firebase_school_registration(
     # Replace pending temporary Firebase UID with the real user.id + chosen password hash & claims
     rec = _user_to_auth_record(user)
     if rec:
-        await firebase_auth_batch_upsert([rec])
+        await firebase_auth_batch_upsert([rec], force_password_update=True)
     schedule_firebase_sync()
 
     token = create_access_token(data={"sub": user.id, "role": user.role.value})
