@@ -35,6 +35,7 @@ from app.models import (
     Route,
     RouteStop,
     School,
+    Staff,
     Student,
     Trip,
     TripStatus,
@@ -76,6 +77,44 @@ def _user_to_auth_record(u: User) -> dict[str, Any] | None:
         "customAttributes": json.dumps(claims),
     }
     return rec
+
+
+def _build_rider_view_doc(
+    u: User,
+    profile: Student | Staff | None,
+    bus_by_id: dict[str, Bus],
+    now_ms: int,
+) -> dict[str, Any]:
+    bus = bus_by_id.get(profile.assigned_bus_id) if profile and profile.assigned_bus_id else None
+    route = bus.assigned_route if bus else None
+    stop = profile.pickup_stop if profile else None
+
+    doc: dict[str, Any] = {
+        "user_id": u.id,
+        "role": u.role.value,
+        "full_name": u.full_name,
+        "school_id": u.school_id,
+        "is_active": bool(u.is_active),
+        "updated_at_ms": now_ms,
+    }
+    if profile is not None:
+        class_name = getattr(profile, "class_name", None)
+        if class_name:
+            doc["class_name"] = class_name
+        if bus is not None:
+            doc["assigned_bus_id"] = bus.id
+            doc["assigned_bus_number"] = bus.bus_number
+            if route is not None:
+                doc["assigned_route_id"] = route.id
+                doc["assigned_route_name"] = route.name
+        elif profile.assigned_bus_id:
+            doc["assigned_bus_id"] = profile.assigned_bus_id
+        if stop is not None:
+            doc["pickup_stop_id"] = stop.id
+            doc["pickup_stop_name"] = stop.name
+        elif profile.pickup_stop_id:
+            doc["pickup_stop_id"] = profile.pickup_stop_id
+    return doc
 
 
 async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
@@ -121,6 +160,11 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
             )
         )
     ).scalars().all()
+    staff_members = (
+        await db.execute(
+            select(Staff).options(selectinload(Staff.pickup_stop))
+        )
+    ).scalars().all()
     completed_trips = (
         await db.execute(
             select(Trip)
@@ -139,11 +183,15 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
 
     students_by_bus: dict[str, list[Student]] = {}
     students_by_parent: dict[str, list[Student]] = {}
+    student_by_user_id: dict[str, Student] = {}
     for st in students:
         if st.assigned_bus_id:
             students_by_bus.setdefault(st.assigned_bus_id, []).append(st)
         if st.parent_id:
             students_by_parent.setdefault(st.parent_id, []).append(st)
+        if st.user_id:
+            student_by_user_id[st.user_id] = st
+    staff_by_user_id: dict[str, Staff] = {sf.user_id: sf for sf in staff_members if sf.user_id}
 
     # 1. Sync Firebase Auth users (with bcrypt password hashes)
     auth_records = [r for u in users if (r := _user_to_auth_record(u)) is not None]
@@ -386,14 +434,8 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
     parent_user_ids_seen = {p.user_id for p in parents if p.user}
     for u in users:
         if u.role in (UserRole.STUDENT, UserRole.STAFF):
-            rider_doc = {
-                "user_id": u.id,
-                "role": u.role.value,
-                "full_name": u.full_name,
-                "school_id": u.school_id,
-                "is_active": bool(u.is_active),
-                "updated_at_ms": now_ms,
-            }
+            profile = student_by_user_id.get(u.id) if u.role == UserRole.STUDENT else staff_by_user_id.get(u.id)
+            rider_doc = _build_rider_view_doc(u, profile, bus_by_id, now_ms)
             upserts.append(("rider_views", u.id, rider_doc))
             if u.id not in parent_user_ids_seen:
                 upserts.append((
@@ -685,17 +727,34 @@ async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str
             },
         )
     elif user.role in (UserRole.STUDENT, UserRole.STAFF):
+        profile: Student | Staff | None
+        if user.role == UserRole.STUDENT:
+            profile = (
+                await db.execute(
+                    select(Student).options(selectinload(Student.pickup_stop)).where(Student.user_id == user.id)
+                )
+            ).scalar_one_or_none()
+        else:
+            profile = (
+                await db.execute(
+                    select(Staff).options(selectinload(Staff.pickup_stop)).where(Staff.user_id == user.id)
+                )
+            ).scalar_one_or_none()
+
+        single_bus_by_id: dict[str, Bus] = {}
+        if profile and profile.assigned_bus_id:
+            assigned_bus = (
+                await db.execute(
+                    select(Bus).options(selectinload(Bus.assigned_route)).where(Bus.id == profile.assigned_bus_id)
+                )
+            ).scalar_one_or_none()
+            if assigned_bus:
+                single_bus_by_id[assigned_bus.id] = assigned_bus
+
         await firestore_upsert_document(
             "rider_views",
             user.id,
-            {
-                "user_id": user.id,
-                "role": user.role.value,
-                "full_name": user.full_name,
-                "school_id": user.school_id,
-                "is_active": bool(user.is_active),
-                "updated_at_ms": now_ms,
-            },
+            _build_rider_view_doc(user, profile, single_bus_by_id, now_ms),
         )
         await firestore_upsert_document(
             "parent_views",
@@ -755,7 +814,7 @@ def schedule_firebase_sync() -> None:
         _sync_task = loop.create_task(_run_sync_background())
 
 
-_SYNC_MODELS = (CoordinatorAssignment, School, User, Driver, Parent, Bus, Route, RouteStop, BusStop, Student)
+_SYNC_MODELS = (CoordinatorAssignment, School, User, Driver, Parent, Bus, Route, RouteStop, BusStop, Staff, Student)
 _IGNORED_USER_ATTRS = {"last_login", "session_token", "updated_at"}
 _hooks_registered = False
 

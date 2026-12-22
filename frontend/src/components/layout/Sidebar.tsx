@@ -28,7 +28,7 @@ const navItems: NavItem[] = [
   { label: 'Buses', icon: Bus, path: '/admin/buses', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },
   { label: 'Drivers', icon: UserCog, path: '/admin/drivers', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },
   { label: 'Students', icon: GraduationCap, path: '/admin/students', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },
-  { label: 'Parents', icon: Users, path: '/admin/parents', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },
+  { label: 'Staff', icon: Users, path: '/admin/staff', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },
   { label: 'Routes', icon: Route, path: '/admin/routes', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },
   { label: 'Bus Stops', icon: MapPin, path: '/admin/stops', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },
   { label: 'Live Tracking', icon: Navigation, path: '/admin/tracking', roles: [ROLES.SUPER_ADMIN, ROLES.SCHOOL_ADMIN] },

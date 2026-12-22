@@ -15,6 +15,8 @@ from app.models.driver import Driver
 from app.models.bus import Bus
 from app.models.coordinator import CoordinatorAssignment
 from app.models.parent import Parent
+from app.models.staff import Staff
+from app.models.student import Student
 from app.models.enums import UserRole
 from app.schemas import UserCreate, UserUpdate, UserResponse, PaginatedResponse
 from app.api.deps import get_current_user, require_school_admin
@@ -135,6 +137,10 @@ async def create_user(
         db.add(Driver(user_id=user.id))
     elif data.role == UserRole.PARENT:
         db.add(Parent(user_id=user.id))
+    elif data.role == UserRole.STUDENT and user.school_id:
+        db.add(Student(school_id=user.school_id, user_id=user.id, full_name=user.full_name))
+    elif data.role == UserRole.STAFF and user.school_id:
+        db.add(Staff(school_id=user.school_id, user_id=user.id, full_name=user.full_name))
 
     try:
         await db.flush()

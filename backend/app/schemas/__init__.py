@@ -231,11 +231,13 @@ class StudentBase(BaseModel):
 
 
 class StudentCreate(StudentBase):
-    school_id: str
+    school_id: str | None = None
     parent_id: str | None = None
     pickup_stop_id: str | None = None
     drop_stop_id: str | None = None
     assigned_bus_id: str | None = None
+    email: str | None = None
+    password: str | None = None
 
 
 class StudentUpdate(BaseModel):
@@ -247,15 +249,52 @@ class StudentUpdate(BaseModel):
     pickup_stop_id: str | None = None
     drop_stop_id: str | None = None
     assigned_bus_id: str | None = None
+    email: str | None = None
+    password: str | None = None
 
 
 class StudentResponse(StudentBase):
     id: str
     school_id: str
+    user_id: str | None = None
     parent_id: str | None
     pickup_stop_id: str | None
     drop_stop_id: str | None
     assigned_bus_id: str | None
+    email: str | None = None
+    is_active: bool = True
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+# ─── Staff ───────────────────────────────────────────────────
+class StaffCreate(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=255)
+    school_id: str | None = None
+    pickup_stop_id: str | None = None
+    assigned_bus_id: str | None = None
+    email: str
+    password: str = Field(..., min_length=6)
+
+
+class StaffUpdate(BaseModel):
+    full_name: str | None = None
+    pickup_stop_id: str | None = None
+    assigned_bus_id: str | None = None
+    email: str | None = None
+    password: str | None = None
+
+
+class StaffResponse(BaseModel):
+    id: str
+    school_id: str
+    user_id: str
+    full_name: str
+    pickup_stop_id: str | None
+    assigned_bus_id: str | None
+    email: str | None = None
+    is_active: bool = True
     created_at: datetime
 
     model_config = {"from_attributes": True}

@@ -23,11 +23,11 @@ import { DashboardPage } from '@/pages/dashboard/DashboardPage';
 import { UsersPage } from '@/pages/users/UsersPage';
 import { BusesPage } from '@/pages/buses/BusesPage';
 import { DriversPage } from '@/pages/drivers/DriversPage';
+import { StaffPage } from '@/pages/staff/StaffPage';
 import { StudentsPage } from '@/pages/students/StudentsPage';
 import { RoutesPage } from '@/pages/routes/RoutesPage';
 import { TrackingPage } from '@/pages/tracking/TrackingPage';
 import { TripsPage } from '@/pages/trips/TripsPage';
-import { ParentsPage } from '@/pages/parents/ParentsPage';
 import { ReportsPage } from '@/pages/reports/ReportsPage';
 import { SettingsPage } from '@/pages/settings/SettingsPage';
 import { Outlet } from 'react-router-dom';
@@ -198,7 +198,8 @@ export default function AppAdmin() {
             <Route path="/admin/buses" element={<BusesPage />} />
             <Route path="/admin/drivers" element={<DriversPage />} />
             <Route path="/admin/students" element={<StudentsPage />} />
-            <Route path="/admin/parents" element={<ParentsPage />} />
+            <Route path="/admin/staff" element={<StaffPage />} />
+            <Route path="/admin/parents" element={<Navigate to="/admin/staff" replace />} />
             <Route path="/admin/routes" element={<RoutesPage />} />
             <Route path="/admin/stops" element={<RoutesPage />} />
             <Route path="/admin/tracking" element={<TrackingPage />} />

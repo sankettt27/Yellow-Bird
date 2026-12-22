@@ -35,6 +35,8 @@ class User(Base, TimestampMixin):
     school = relationship("School", back_populates="users")
     driver_profile = relationship("Driver", back_populates="user", uselist=False, cascade="all, delete-orphan")
     parent_profile = relationship("Parent", back_populates="user", uselist=False, cascade="all, delete-orphan")
+    student_profile = relationship("Student", back_populates="user", uselist=False)
+    staff_profile = relationship("Staff", back_populates="user", uselist=False, cascade="all, delete-orphan")
     notifications = relationship("Notification", back_populates="user", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:

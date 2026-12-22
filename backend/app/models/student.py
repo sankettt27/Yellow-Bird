@@ -15,6 +15,9 @@ class Student(Base, TimestampMixin):
     school_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), unique=True, nullable=True, index=True
+    )
     parent_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("parents.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -34,6 +37,7 @@ class Student(Base, TimestampMixin):
 
     # Relationships
     school = relationship("School", back_populates="students")
+    user = relationship("User", back_populates="student_profile")
     parent = relationship("Parent", back_populates="children")
     pickup_stop = relationship("BusStop", back_populates="pickup_students", foreign_keys=[pickup_stop_id])
     drop_stop = relationship("BusStop", back_populates="drop_students", foreign_keys=[drop_stop_id])

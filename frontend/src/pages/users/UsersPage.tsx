@@ -468,7 +468,6 @@ export function UsersPage() {
             <option value="bus_coordinator">Bus Coordinator</option>
             <option value="student">Student</option>
             <option value="staff">Staff</option>
-            <option value="parent">Parent (Legacy)</option>
             {currentUser?.role === ROLES.SUPER_ADMIN && <option value="super_admin">Super Admin</option>}
           </select>
 

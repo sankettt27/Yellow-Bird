@@ -9,6 +9,7 @@ from app.models.driver import Driver
 from app.models.parent import Parent
 from app.models.bus import Bus
 from app.models.route import Route, BusStop, RouteStop, RouteProgress
+from app.models.staff import Staff
 from app.models.student import Student
 from app.models.trip import Trip, TripLocation
 from app.models.notification import Notification
@@ -22,7 +23,7 @@ from app.models.enums import (
 
 __all__ = [
     "School", "User", "Driver", "Parent", "Bus",
-    "Route", "BusStop", "RouteStop", "RouteProgress", "Student",
+    "Route", "BusStop", "RouteStop", "RouteProgress", "Staff", "Student",
     "Trip", "TripLocation", "Notification", "PasswordResetToken", "DeviceToken",
     "UserRole", "BusStatus", "DriverStatus",
     "TripStatus", "TripType", "NotificationType",

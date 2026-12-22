@@ -63,6 +63,7 @@ export interface Driver {
 export interface Student {
   id: string;
   school_id: string;
+  user_id?: string | null;
   parent_id: string | null;
   full_name: string;
   class_name: string | null;
@@ -71,6 +72,20 @@ export interface Student {
   pickup_stop_id: string | null;
   drop_stop_id: string | null;
   assigned_bus_id: string | null;
+  email?: string | null;
+  is_active?: boolean;
+  created_at: string;
+}
+
+export interface Staff {
+  id: string;
+  school_id: string;
+  user_id: string;
+  full_name: string;
+  pickup_stop_id: string | null;
+  assigned_bus_id: string | null;
+  email?: string | null;
+  is_active?: boolean;
   created_at: string;
 }
 

@@ -281,7 +281,7 @@ export function RegisterSchoolPage() {
           </h2>
           <p className="text-sm text-amber-100/90 leading-relaxed">
             Every registered school starts with a dedicated, isolated portal with zero pre-existing records.
-            Add drivers, parents, students, routes, and configure live GPS geofencing in minutes.
+            Add drivers, bus coordinators, students, staff, routes, and configure live GPS geofencing in minutes.
           </p>
 
           <div className="space-y-3 pt-2">

@@ -14,7 +14,7 @@ from sqlalchemy import text
 from app.core.config import get_settings
 from app.core.database import create_tables, engine
 from app.core.firebase_sync import register_firebase_sync_hooks, schedule_firebase_sync
-from app.api.routes import coordinators, route_reviews, auth, schools, buses, dashboard, tracking, users, drivers, students, routes, parents, driver_routes, notifications, reports, settings as admin_settings
+from app.api.routes import coordinators, route_reviews, auth, schools, buses, dashboard, tracking, users, drivers, staff, students, routes, parents, driver_routes, notifications, reports, settings as admin_settings
 
 settings = get_settings()
 
@@ -39,6 +39,12 @@ async def lifespan(app: FastAPI):
             await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'BUS_COORDINATOR'"))
             await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'STUDENT'"))
             await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'STAFF'"))
+            await admin_conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
+    elif engine.dialect.name == "sqlite":
+        async with engine.begin() as conn:
+            cols = (await conn.execute(text("PRAGMA table_info(students)"))).fetchall()
+            if cols and not any(col[1] == "user_id" for col in cols):
+                await conn.execute(text("ALTER TABLE students ADD COLUMN user_id VARCHAR(36)"))
     await create_tables()
     logger.info("✅ Database tables created / verified")
 
@@ -99,6 +105,7 @@ app.include_router(dashboard.router, prefix=settings.API_PREFIX)
 app.include_router(tracking.router, prefix=settings.API_PREFIX)
 app.include_router(users.router, prefix=settings.API_PREFIX)
 app.include_router(drivers.router, prefix=settings.API_PREFIX)
+app.include_router(staff.router, prefix=settings.API_PREFIX)
 app.include_router(students.router, prefix=settings.API_PREFIX)
 app.include_router(routes.router, prefix=settings.API_PREFIX)
 app.include_router(parents.router, prefix=settings.API_PREFIX)

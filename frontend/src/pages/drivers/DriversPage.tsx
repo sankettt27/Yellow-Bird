@@ -453,7 +453,7 @@ function DriverConnectionsModal({
       <div className="w-full max-w-2xl bg-white dark:bg-gray-900 rounded-2xl p-6 space-y-4 border border-gray-100 dark:border-gray-800 shadow-2xl max-h-[90vh] flex flex-col">
         <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
           <div>
-            <h3 className="font-bold text-gray-900 dark:text-white">Connected Students & Parents</h3>
+            <h3 className="font-bold text-gray-900 dark:text-white">Connected Students</h3>
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
               {driver.user?.full_name} • {data?.bus_number || 'No Bus'} • {data?.route_name || 'No Route'}
             </p>
@@ -482,8 +482,8 @@ function DriverConnectionsModal({
                   
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <p className="text-[10px] text-gray-400 font-semibold uppercase">Parent</p>
-                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{student.parent_name || '—'}</p>
+                      <p className="text-[10px] text-gray-400 font-semibold uppercase">Contact</p>
+                      <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{student.parent_name || student.student_name}</p>
                       <p className="text-xs text-gray-500">{student.parent_phone || '—'}</p>
                     </div>
                     <div className="space-y-1">

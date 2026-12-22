@@ -160,7 +160,7 @@ export function SchoolSetupWizard() {
             Configure Your School & Campus
           </h1>
           <p className="mt-2 text-sm text-gray-500 dark:text-gray-400 max-w-lg mx-auto">
-            Set your school location coordinates and campus address. Parents and drivers will use these
+            Set your school location coordinates and campus address. Students, staff, and drivers will use these
             coordinates to calculate live ETAs and bus stops.
           </p>
         </div>

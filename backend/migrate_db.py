@@ -54,6 +54,10 @@ def migrate():
     try:
         cursor.execute("ALTER TABLE route_stops ADD COLUMN duration_from_prev_mins REAL DEFAULT 0.0")
     except Exception as e: print("duration_from_prev_mins:", e)
+
+    try:
+        cursor.execute("ALTER TABLE students ADD COLUMN user_id VARCHAR(36)")
+    except Exception as e: print("students.user_id:", e)
         
     conn.commit()
     conn.close()

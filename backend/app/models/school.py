@@ -33,6 +33,7 @@ class School(Base, TimestampMixin):
     routes = relationship("Route", back_populates="school", cascade="all, delete-orphan")
     bus_stops = relationship("BusStop", back_populates="school", cascade="all, delete-orphan")
     students = relationship("Student", back_populates="school", cascade="all, delete-orphan")
+    staff_members = relationship("Staff", back_populates="school", cascade="all, delete-orphan")
     notifications = relationship("Notification", back_populates="school", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
