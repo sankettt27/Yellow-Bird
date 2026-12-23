@@ -1,14 +1,15 @@
-# 🚌 YellowBird — Real-Time School Bus Tracking System
+# 🚌 YellowBird — Real-Time School & College Bus Tracking System
 
 <div align="center">
 
-[![React](https://img.shields.io/badge/React%2019-TypeScript-61DAFB?logo=react&logoColor=white)](#)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Python-009688?logo=fastapi&logoColor=white)](#)
-[![Android](https://img.shields.io/badge/Android-Capacitor%20APK-3DDC84?logo=android&logoColor=white)](#)
-[![Electron](https://img.shields.io/badge/Desktop-Electron-47848F?logo=electron&logoColor=white)](#)
+[![Flutter](https://img.shields.io/badge/Mobile-Flutter%20%26%20Dart%20APK-02569B?logo=flutter&logoColor=white)](#)
+[![Firebase](https://img.shields.io/badge/Cloud-Firebase%20Auth%20%C2%B7%20Firestore%20%C2%B7%20RTDB-FFCA28?logo=firebase&logoColor=black)](#)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20Python-009688?logo=fastapi&logoColor=white)](#)
+[![React](https://img.shields.io/badge/Admin%20Portal-React%2019%20TypeScript-61DAFB?logo=react&logoColor=white)](#)
+[![Electron](https://img.shields.io/badge/Desktop-Electron%20.exe-47848F?logo=electron&logoColor=white)](#)
 [![License](https://img.shields.io/badge/License-Proprietary-red)](#-license)
 
-**A zero-hardware school bus tracking ecosystem — real-time GPS, Android app, Windows desktop, and parent alerts.**
+**A zero-hardware campus transportation ecosystem — Native Flutter Android APK (`v1.0.9`), Firebase real-time telemetry, FastAPI backend, and Web/Windows Desktop Admin Portal.**
 
 </div>
 
@@ -16,36 +17,36 @@
 
 ## 📌 Project Overview
 
-YellowBird is a full-stack SaaS platform that converts a driver's smartphone into a live GPS transmitter. Parents track the school bus in real-time, school admins manage the full fleet, and drivers operate with a single tap — no hardware device required.
+YellowBird is an end-to-end campus transportation management and real-time bus tracking platform. It turns a driver's Android smartphone into a background GPS transmitter using a **native Flutter + Dart mobile application** backed by **Firebase (`Auth`, `Cloud Firestore`, `Realtime Database`, `FCM`)** for instant mobile performance, while keeping the **Admin Web & Windows Desktop (`.exe`) Portal** synced with **FastAPI + PostgreSQL**.
 
-**Live Demo:** https://yellow-bird-eosin.vercel.app  
-**Android App:** [Download APK](https://yellow-bird-eosin.vercel.app/YellowBird.apk)
+**Android App (Native Flutter APK v1.0.9):** [Download Latest APK](https://yellow-bird-eosin.vercel.app/YellowBird.apk)
 
 ---
 
 ## 🎯 Problem Statement
 
-Traditional school bus tracking depends on expensive GPS hardware (₹5,000–₹15,000 per bus), SIM subscriptions, and technicians. Parents have zero real-time visibility and rely entirely on phone calls to locate a bus.
+Traditional school and college bus tracking requires expensive dedicated GPS hardware (`₹5,000–₹15,000` per bus), SIM data plans, and maintenance technicians. Students, staff, and campus coordinators lack real-time visibility and depend on manual phone calls to locate buses.
 
 ---
 
 ## 🎯 Objectives
 
-- Eliminate hardware cost — use the driver's existing smartphone as a GPS transmitter.
-- Give parents a live map with ETA and proximity alerts for their child's bus stop.
-- Provide school admins a central fleet management and roster dashboard.
-- Deploy cross-platform: web browser, Android APK, and Windows desktop app.
+- **Eliminate hardware costs** — use the driver's smartphone with native Android foreground GPS tracking and an offline telemetry queue.
+- **Native mobile speed** — run mobile reads directly against Firebase (`Firestore` + `Realtime Database`) for `~100–400 ms` screen loads and live map updates.
+- **Support bidirectional daily operations** — configure every route once and execute both **Home → College** and **College → Home** trips with direction-aware stop progression.
+- **Empower all 5 roles** — Super Admin / School Admin, Bus Coordinator, Driver, Student, and Staff from one unified ecosystem.
 
 ---
 
-## ✨ Key Features
+## ✨ Key Features by Role
 
-| Role | Core Features |
-|---|---|
-| **Driver** | 1-tap trip start, live GPS streaming, trip-lock logout guard, auto trip recovery |
-| **Parent** | Live bus map, real-time ETA, 500m proximity alert, direct driver call button |
-| **School Admin** | Fleet dashboard, Excel bulk upload, route & stop builder, student-bus assignment |
-| **Super Admin** | Multi-school management, global fleet analytics |
+| Role | Platform | Core Features |
+|---|---|---|
+| **Driver** | Flutter APK | Active bus & route selection (synced with Admin), bidirectional trips (`Home → College` / `College → Home`), native Kotlin foreground GPS service, offline GPS buffer, direction-aware stop timeline, trip-lock & auto-recovery |
+| **Bus Coordinator** | Flutter APK | Shared Operator workspace + GPS & Nashik landmark search **Live Route Builder**, editable stop order, submission to Admin approval queue |
+| **Student** | Flutter APK | Firestore-first active bus directory, search by bus/route, live bus location on `View Trip` map, automatic assigned stop highlight + manual stop preview, instant Ended/Inactive detection, push alerts |
+| **Staff** | Flutter APK | Dedicated Staff identity sharing the fast live tracking map, campus bus search, stop timeline, and alerts |
+| **School / Super Admin** | Web & Electron `.exe` | Fleet dashboard, **Students** & **Staff** enrollment with direct email/password login + Eye toggle, `.xlsx` bulk import + downloadable templates, route review & approval queue, live fleet map, trip reports, auto PostgreSQL → Firebase mirror sync |
 
 ---
 
@@ -53,64 +54,55 @@ Traditional school bus tracking depends on expensive GPS hardware (₹5,000–�
 
 | Layer | Technology |
 |---|---|
-| **Frontend** | React 19, TypeScript, TailwindCSS, Framer Motion, TanStack Query |
-| **Maps** | Leaflet / React-Leaflet |
-| **Backend** | FastAPI (Python), SQLAlchemy 2.0 Async, native WebSockets |
-| **Database** | PostgreSQL + asyncpg (production), SQLite (local dev) |
-| **Mobile** | Capacitor 8 — Android APK |
-| **Desktop** | Electron — Windows app |
-| **Auth** | JWT (python-jose), bcrypt (Passlib) |
-| **Deployment** | Vercel (frontend), Render (backend) |
-
----
-
-## 💡 Why These Technologies?
-
-- **FastAPI + WebSockets**: Async Python handles GPS streaming and REST in one server with zero polling latency.
-- **React 19 + TanStack Query**: Automatic server-state caching and real-time invalidation without complex state management.
-- **Capacitor**: Wraps the React web app as a native Android APK — one codebase, no separate mobile development.
-- **Electron**: Packages the admin portal as a Windows desktop executable for school reception desks.
-- **SQLAlchemy Savepoints**: Crash-safe Excel batch uploads — duplicate rows are skipped, not rejected.
+| **Mobile App** | **Flutter & Dart** (Native Android APK `v1.0.9+10`), Material UI, `flutter_map`, native Android Kotlin foreground location service + offline SQLite/queue bridge |
+| **Mobile Realtime & Auth** | **Firebase Authentication**, **Cloud Firestore**, **Firebase Realtime Database**, **Firebase Cloud Messaging (FCM)** |
+| **Admin Portal** | React 19, TypeScript, TailwindCSS, TanStack Query, Framer Motion, Leaflet |
+| **Desktop App** | Electron (Windows Admin Portal `.exe`) |
+| **Backend API** | FastAPI (Python 3.11), SQLAlchemy 2.0 Async, Pydantic, OSRM road geometry |
+| **Primary Database** | PostgreSQL (`asyncpg` + SSL in production), SQLite (local development) |
+| **Deployment** | Render (Backend API + Firebase mirror sync), Vercel (Admin Web Portal + APK hosting) |
 
 ---
 
 ## ⚙️ How It Works
 
 ```
-Driver taps "Start Trip"
-  → Smartphone GPS streams coordinates over WebSocket every 2–3 seconds
-      → Backend calculates Haversine distance to each pickup stop
-          → Parent app receives live location + dynamic ETA
-              → Proximity alert fires when bus is < 500m from student's stop
-Driver taps "End Trip"
-  → Bus disappears from all parent maps
-  → Trip is saved to database with full GPS breadcrumb trail
-```
+Admin Portal (Web / Electron .exe) → FastAPI + PostgreSQL
+  └─ Automatically mirrors Users, Buses, Routes, Students, and Staff to Firebase
 
-**Key safety mechanisms:**
-- Driver **cannot log out** during an active trip — button is physically locked with warning.
-- App crash or refresh → trip **auto-recovers** from server state on relaunch.
-- One driver account = one active GPS session (no duplicate streams).
+Bus Coordinator (Flutter APK)
+  └─ Uses GPS / Nashik landmark search in Live Route Builder → Submits route to Admin Approval Queue
+
+Driver (Flutter APK)
+  └─ Selects authorized active Bus, Route, & Direction (Home→College / College→Home)
+      └─ Taps "Start Trip" (verifies Device Location + Always-On background permission)
+          └─ Streams live GPS to Firebase RTDB + Firestore (with offline queue + background Admin sync)
+
+Student & Staff (Flutter APK)
+  └─ Reads Firestore-first campus buses, routes, & live RTDB coordinates (~100–400 ms)
+      └─ Views live bus marker, road polyline, assigned stop highlight, and Ended/Inactive status instantly
+```
 
 ---
 
 ## 🏗️ System Architecture
 
 ```
-┌──────────────────────┐   WebSocket (GPS payload)   ┌─────────────────────────┐
-│   Driver Mobile App  │ ─────────────────────────►  │  FastAPI Backend Server  │
-│   Capacitor + Geo    │                             │  WebSocket Manager       │
-└──────────────────────┘                             │  Haversine Geo Engine    │
-                                                     │  SQLAlchemy Async ORM    │
-┌──────────────────────┐   WebSocket (live location) │       PostgreSQL         │
-│   Parent Mobile App  │ ◄───────────────────────── └─────────────────────────┘
-│   Leaflet Map + ETA  │                                         ▲ REST API
-└──────────────────────┘                                         │
-                                                                 │
-┌──────────────────────┐   WebSocket (fleet broadcast)           │
-│   Admin Dashboard    │ ◄───────────────────────────────────────┘
-│   Electron / Web     │
-└──────────────────────┘
+┌──────────────────────────┐    RTDB / Firestore     ┌──────────────────────────────┐
+│   Driver / Coordinator   │ ─────────────────────►  │   Firebase Cloud Ecosystem   │
+│   Native Flutter APK     │                         │   Auth · Firestore · RTDB    │
+└──────────────────────────┘                         │   FCM Push Notifications     │
+                                                     └──────────────┬───────────────┘
+┌──────────────────────────┐   Direct Live Streams                  │
+│   Student / Staff App    │ ◄──────────────────────────────────────┘
+│   Native Flutter APK     │   (Firestore-First + Instant RTDB Telemetry)
+└──────────────────────────┘
+                                                     ▲ Firebase Admin Bridge Sync
+┌──────────────────────────┐      HTTPS REST API     │
+│   Admin Portal           │ ─────────────────────►  ┌──────────────────────────────┐
+│   React 19 / Electron    │                         │   FastAPI + PostgreSQL       │
+└──────────────────────────┘                         │   Auth, Routes, Bulk Upload  │
+                                                     └──────────────────────────────┘
 ```
 
 ---
@@ -119,77 +111,85 @@ Driver taps "End Trip"
 
 ```
 YellowBird/
-├── backend/                    # FastAPI Python server
+├── backend/                        # FastAPI Python server
 │   ├── app/
-│   │   ├── api/routes/         # REST + WebSocket endpoints (auth, tracking, parents...)
-│   │   ├── core/               # Config, database, security, Haversine routing
-│   │   ├── models/             # SQLAlchemy ORM models (user, bus, trip, student...)
-│   │   ├── schemas/            # Pydantic request/response schemas
-│   │   └── websockets/         # WebSocket ConnectionManager
+│   │   ├── api/routes/             # Auth, Buses, Coordinators, Drivers, Routes, Staff, Students, Tracking, Users
+│   │   ├── core/                   # Config, Database, Security, Firebase Bridge & Mirror Sync, Rider Provisioning, Routing
+│   │   ├── models/                 # SQLAlchemy ORM models (School, User, Driver, Staff, Student, Bus, Route, Trip)
+│   │   └── schemas/                # Pydantic request/response schemas
+│   ├── migrate_db.py               # Schema migration helper
 │   └── requirements.txt
 │
-├── frontend/                   # React 19 + TypeScript web/mobile app
+├── frontend/                       # React 19 + TypeScript Admin Web Portal
+│   ├── public/
+│   │   └── YellowBird.apk          # Latest Flutter Android Release APK (v1.0.9)
 │   ├── src/
-│   │   ├── pages/              # Driver, Parent, Admin, Auth pages
-│   │   ├── stores/             # Zustand state (auth, active trip)
-│   │   ├── components/         # Reusable layout and UI components
-│   │   └── lib/                # Axios API client, constants, utilities
-│   └── android/                # Capacitor Android Studio project
+│   │   ├── admin/                  # Admin router & role guard
+│   │   ├── components/riders/      # Shared Student & Staff directory + Excel upload modal
+│   │   └── pages/                  # Dashboard, Buses, Drivers, Students, Staff, Routes, Live Tracking, Trips, Reports
+│   └── package.json
 │
-├── electron/                   # Windows desktop admin portal
-├── docker/                     # Docker Compose for containerized deployment
-├── YellowBird-final.apk        # Pre-built Android APK (8 MB)
-└── .env.example                # Environment variable template
+├── electron/                       # Windows Desktop Admin Portal (.exe builder)
+├── YellowBird-final.apk            # Latest Flutter Android Release APK (v1.0.9)
+└── .env.example                    # Environment variable template
 ```
+
+*(The native mobile application is built in Flutter & Dart targeting `com.yellowbird.app` and produces the signed/release Android APK hosted at `frontend/public/YellowBird.apk` and `YellowBird-final.apk`.)*
 
 ---
 
 ## 🚀 Installation & Setup
 
 ### Prerequisites
-Node.js 18+, Python 3.11+, Git
+- Python 3.11+, Node.js 18+, Flutter SDK 3.50+ (with Android SDK & Java for APK builds), Git
 
-### 1. Backend
+### 1. Backend (FastAPI)
 ```bash
 cd backend
 python -m venv venv && venv\Scripts\activate    # Windows
 pip install -r requirements.txt
-cp ../.env.example ../.env                       # Edit with your values
-uvicorn app.main:app --reload --host 0.0.0.0
+cp ../.env.example ../.env                       # Configure DB & Firebase env vars
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
-API: http://localhost:8000 | Swagger: http://localhost:8000/docs
+API: `http://localhost:8000` | Swagger UI: `http://localhost:8000/docs`
 
-### 2. Frontend
+### 2. Admin Portal (React Web + Electron Desktop)
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-App: http://localhost:5173
+Admin Portal: `http://localhost:5173/admin`
 
-### 3. Android APK
+To package the Windows Desktop `.exe`:
 ```bash
-cd frontend
-npm run build
-npx cap sync android
-# Open android/ in Android Studio → Build → Generate Signed/Debug APK
+build-admin-exe.bat
+```
+
+### 3. Native Android APK (Flutter + Dart)
+```bash
+cd yellowbird_flutter
+flutter pub get
+flutter test
+flutter build apk --release
+# Output: build/app/outputs/flutter-apk/app-release.apk
 ```
 
 ---
 
 ## 🔑 Environment Variables
 
-Copy `.env.example` → `.env` and fill in:
+Copy `.env.example` → `.env` and configure:
 
 ```env
-DATABASE_URL=sqlite+aiosqlite:///./transport.db   # or PostgreSQL URL
+DATABASE_URL=sqlite+aiosqlite:///./transport.db   # PostgreSQL URL in production
 JWT_SECRET_KEY=your-secure-random-key
-SMTP_USER=your@gmail.com
-SMTP_PASSWORD=your-gmail-app-password
-FRONTEND_URL=http://localhost:5173
+FIREBASE_PROJECT_ID=yellowbird-bustracker
+FIREBASE_RTDB_URL=https://yellowbird-bustracker-default-rtdb.asia-southeast1.firebasedatabase.app
+FIREBASE_SERVICE_ACCOUNT_JSON=...
 ```
 
-> ⚠️ Never commit `.env` to Git — excluded via `.gitignore`.
+> ⚠️ Never commit `.env` or Firebase service-account credentials to Git — excluded via `.gitignore`.
 
 ---
 
@@ -197,51 +197,40 @@ FRONTEND_URL=http://localhost:5173
 
 | Component | Platform | Notes |
 |---|---|---|
-| Backend API | **Render** | Auto-deploys from GitHub `main`. Configure env vars in Render dashboard. |
-| Frontend Web | **Vercel** | Auto-deploys from GitHub `main`. Set `VITE_API_URL` in Vercel dashboard. |
-| Database | **PostgreSQL** | Managed on Render or Supabase with SSL. |
-| Android App | **Direct APK** | [Download](https://yellow-bird-eosin.vercel.app/YellowBird.apk) — no Play Store needed. |
-| Windows Desktop | **Electron** | Run `Create-Desktop-Shortcut.bat` on any Windows PC. |
+| Backend API & Sync | **Render** | Auto-deploys from GitHub `main` (`app/main.py` runs safe startup schema checks & Firebase sync). |
+| Admin Web Portal | **Vercel** | Auto-deploys from GitHub `main` (`https://yellow-bird-eosin.vercel.app/admin`). |
+| Database | **PostgreSQL + Firebase** | PostgreSQL as Admin source of truth; Firebase Auth, Firestore & RTDB for mobile runtime. |
+| Android App | **Flutter APK (`v1.0.9`)** | [Download Latest APK](https://yellow-bird-eosin.vercel.app/YellowBird.apk) — direct Android install. |
+| Windows Desktop | **Electron** | Run `build-admin-exe.bat` / `Launch-YellowBird-Admin.bat`. |
 
 ---
 
-## 🔌 API Documentation
+## 🔌 Key Backend Endpoints
 
-Swagger UI: `http://localhost:8000/docs` (auto-generated from FastAPI).
+Swagger UI: `http://localhost:8000/docs`
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/v1/auth/login` | Authenticate and receive JWT token |
-| POST | `/api/v1/tracking/trips/start` | Driver starts a trip |
-| POST | `/api/v1/tracking/trips/{id}/end` | Driver ends a trip |
-| WS | `/api/v1/tracking/ws/driver/{bus_id}` | Driver GPS telemetry stream |
-| WS | `/api/v1/tracking/ws/track/{bus_id}` | Parent live bus tracking |
-| WS | `/api/v1/tracking/ws/track_all` | Admin fleet-wide broadcast |
-| POST | `/api/v1/parents/upload` | Bulk import parents via Excel |
-| POST | `/api/v1/students/upload` | Bulk import students via Excel |
+| POST | `/api/v1/auth/login` | Authenticate user & bridge Firebase custom token |
+| POST | `/api/v1/students` | Enroll student + provision login credentials |
+| GET / POST | `/api/v1/students/template`, `/students/upload` | Download `.xlsx` template & bulk import Students with logins |
+| POST | `/api/v1/staff` | Enroll staff member + provision login credentials |
+| GET / POST | `/api/v1/staff/template`, `/staff/upload` | Download `.xlsx` template & bulk import Staff with logins |
+| POST | `/api/v1/coordinators/submissions` | Submit GPS / landmark-built route to Admin review queue |
+| POST | `/api/v1/drivers/select-assignment` | Sync active bus & route selection with Admin |
+| POST | `/api/v1/tracking/live-sync` | Mirror active trip & GPS state from mobile to Admin PostgreSQL |
 
 ---
 
-## 🧩 Challenges Faced
+## 🧩 Engineering Solutions Implemented
 
-| Challenge | Solution Applied |
+| Challenge | Solution |
 |---|---|
-| Excel upload failing on duplicate emails | SQLAlchemy nested savepoints per row — duplicates skipped, batch never aborts |
-| bcrypt hashing 70 passwords blocking async event loop | In-memory hash cache — each unique password hashed only once |
-| Driver accidentally logging out mid-trip | Logout button disabled while `isTracking` is true; requires confirmation |
-| Admin portal showing parent/driver screens on shared PCs | Electron boot-time session isolation — clears non-admin tokens on launch |
-| Android bottom navigation hiding driver UI | Added `pb-24` bottom padding to clear Android gesture navigation bar |
-
----
-
-## 🔮 Future Improvements
-
-- [ ] Firebase push notifications when the app is running in the background
-- [ ] Google Play Store release
-- [ ] Route deviation alert (notification when bus leaves the planned path)
-- [ ] Daily automated trip summary report emailed to school admins
-- [ ] App interface in Marathi and Hindi for local school staff
-- [ ] SaaS subscription billing and school onboarding self-service portal
+| Slow API cold starts inside mobile screens | Switched Flutter mobile reads to **Firestore-first + cache fallback + parallel loading (`~100–400 ms`)**, reserving Render for Admin & background sync |
+| Trips starting without valid phone GPS | Enforced device Location check, Always-On background permission gate, and native foreground service verification before `Start Trip` |
+| Daily trips needing two directions without duplicating routes | Built a **Bidirectional Route Engine** (`HOME_TO_COLLEGE` / `COLLEGE_TO_HOME`) with direction-aware OSRM geometry & stop timelines |
+| Bulk Student/Staff onboarding without broken Excel imports | Built normalized bus/stop name matching, email deduplication with nested savepoints, row-level warnings/errors, and downloadable `.xlsx` templates |
+| Expired Firebase tokens logging out drivers mid-trip | Added automatic background JWT → Firebase Custom Token refresh (`refreshExpiredFirebaseSession`) |
 
 ---
 
@@ -271,10 +260,10 @@ Violation is subject to prosecution under:
 
 ## 🏁 Conclusion
 
-YellowBird proves that a production-grade school transportation tracking system requires zero hardware investment. A driver's smartphone, a FastAPI WebSocket server, and a React frontend together deliver real-time bus tracking, fleet management, and parent proximity alerts — fully deployable for free on Render and Vercel.
+YellowBird combines a **native Flutter + Dart Android application** running directly on Firebase (`~100–400 ms` screen loads, background GPS tracking, bidirectional routing) with a **FastAPI + PostgreSQL + Electron Admin Portal** — delivering real-time campus bus tracking and fleet management with zero GPS hardware cost.
 
 ---
 
 <div align="center">
-  <sub>Built with Sanket Zinjurke ❤️ for safer, smarter school transportation.</sub>
+  <sub>Built by Sanket Zinjurke ❤️ for safer, smarter campus transportation.</sub>
 </div>
