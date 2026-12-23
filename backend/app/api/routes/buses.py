@@ -8,12 +8,15 @@ from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
 from app.core.database import get_db
+from app.core.firebase_bridge import delete_live_bus_from_firebase, firestore_commit_writes
+from app.core.firebase_sync import schedule_firebase_sync
 from app.models.route import Route
 from app.models.bus import Bus
 from app.models.user import User
-from app.models.enums import UserRole
+from app.models.enums import BusStatus, UserRole
 from app.schemas import BusCreate, BusUpdate, BusResponse, PaginatedResponse
 from app.api.deps import get_current_user, require_school_admin
+from app.websockets.manager import manager
 
 router = APIRouter(prefix="/buses", tags=["Buses"])
 
@@ -83,7 +86,7 @@ async def create_bus(data: BusCreate, db: AsyncSession = Depends(get_db), admin:
     bus = Bus(**data.model_dump())
     db.add(bus)
     try:
-        await db.flush()
+        await db.commit()
         await db.refresh(bus)
     except IntegrityError:
         await db.rollback()
@@ -91,6 +94,7 @@ async def create_bus(data: BusCreate, db: AsyncSession = Depends(get_db), admin:
             status_code=400, 
             detail="A bus with this registration number already exists."
         )
+    schedule_firebase_sync()
     return BusResponse.model_validate(bus)
 
 
@@ -114,6 +118,13 @@ async def update_bus(bus_id: str, data: BusUpdate, db: AsyncSession = Depends(ge
             status_code=400, 
             detail="A bus with this registration number already exists."
         )
+    if bus.status in (BusStatus.INACTIVE, BusStatus.MAINTENANCE):
+        manager.clear_location(bus.id)
+        try:
+            await delete_live_bus_from_firebase(bus.id)
+        except Exception:
+            pass
+    schedule_firebase_sync()
     return BusResponse.model_validate(bus)
 
 
@@ -126,6 +137,14 @@ async def delete_bus(bus_id: str, db: AsyncSession = Depends(get_db), admin: Use
     if admin.role == UserRole.SCHOOL_ADMIN and bus.school_id != admin.school_id:
         raise HTTPException(403, "Access denied")
     await db.delete(bus)
+    await db.commit()
+    manager.clear_location(bus_id)
+    try:
+        await delete_live_bus_from_firebase(bus_id)
+        await firestore_commit_writes(deletes=[("buses", bus_id), ("live_buses", bus_id)])
+    except Exception:
+        pass
+    schedule_firebase_sync()
 
 
 async def validate_route(db, route_id, school_id):

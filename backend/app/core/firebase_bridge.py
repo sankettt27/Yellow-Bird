@@ -866,6 +866,46 @@ async def sync_live_bus_to_firebase(bus_id: str, payload: dict[str, Any]) -> boo
     return ok
 
 
+async def delete_live_bus_from_firebase(bus_id: str) -> bool:
+    """Remove deleted or deactivated bus telemetry from both RTDB and Firestore live_buses/{bus_id}."""
+    sa = _load_service_account()
+    access_token = await _get_google_access_token() if sa else None
+    if not sa or not access_token or not bus_id:
+        return False
+
+    settings = get_settings()
+    project = _get_project_id(sa)
+    rtdb_base = (settings.FIREBASE_RTDB_URL or "").strip().rstrip("/")
+    ok = False
+
+    if rtdb_base:
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                res = await client.delete(
+                    f"{rtdb_base}/live_buses/{bus_id}.json",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if 200 <= res.status_code < 300:
+                    ok = True
+        except Exception as exc:
+            logger.warning("RTDB live_buses delete warning (%s): %s", bus_id, exc)
+
+    if project:
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                res = await client.delete(
+                    f"https://firestore.googleapis.com/v1/projects/{project}"
+                    f"/databases/(default)/documents/live_buses/{bus_id}",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if 200 <= res.status_code < 300 or res.status_code == 404:
+                    ok = True
+        except Exception as exc:
+            logger.warning("Firestore live_buses delete warning (%s): %s", bus_id, exc)
+
+    return ok
+
+
 async def read_rtdb_live_buses() -> dict[str, dict[str, Any]]:
     """Fetch all live_buses entries from Firebase Realtime Database via Service Account."""
     sa = _load_service_account()

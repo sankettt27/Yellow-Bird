@@ -509,14 +509,23 @@ async def sync_live_telemetry(
 
 
 @router.get("/locations/active")
-async def get_all_active_locations():
+async def get_all_active_locations(db: AsyncSession = Depends(get_db)):
     """
     Get the latest GPS coordinates for all actively tracked buses.
     Merges in-memory WebSocket cache with Firebase RTDB & Firestore `live_buses`
-    so Admin Live Tracking sees active buses immediately across restarts and APK modes.
+    and filters out deleted or inactive/maintenance buses.
     """
+    bus_rows = (await db.execute(select(Bus.id, Bus.status))).all()
+    live_eligible_ids = {
+        row[0]
+        for row in bus_rows
+        if row[1] not in (BusStatus.INACTIVE, BusStatus.MAINTENANCE)
+    }
+
     merged: dict[str, dict] = {
-        bus_id: dict(loc) for bus_id, loc in manager.get_all_active_locations().items()
+        bus_id: dict(loc)
+        for bus_id, loc in manager.get_all_active_locations().items()
+        if bus_id in live_eligible_ids
     }
     ts_by_bus: dict[str, int] = {}
     ended_buses: set[str] = set()
@@ -565,6 +574,10 @@ async def get_all_active_locations():
     _absorb_firebase_map([
         (str(doc.get("bus_id") or doc.get("_doc_id") or ""), doc) for doc in fs_docs
     ])
+
+    for bus_id in list(merged.keys()):
+        if bus_id not in live_eligible_ids:
+            merged.pop(bus_id, None)
 
     for bus_id in ended_buses:
         if bus_id not in manager.get_all_active_locations():

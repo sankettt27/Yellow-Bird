@@ -9,18 +9,19 @@ import { motion } from 'framer-motion';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { UserCog, Search, Phone, Shield, Bus, Pencil, X, Plus, Users, GraduationCap } from 'lucide-react';
+import { UserCog, Search, Phone, Shield, Bus, Pencil, Trash2, X, Plus, Users, GraduationCap, Eye, EyeOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
 import type { Driver, Bus as BusType, PaginatedResponse } from '@/types';
 
 const driverSchema = z.object({
-  email: z.string().min(1, 'Email or username is required'),
+  email: z.string().trim().min(1, 'Email is required'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
-  full_name: z.string().min(2, 'Name is required'),
+  full_name: z.string().trim().min(2, 'Name is required'),
   phone: z.string().optional(),
   license_number: z.string().optional(),
   license_expiry: z.string().optional(),
+  assigned_bus_id: z.string().optional(),
   emergency_contact: z.string().optional(),
 });
 type DriverFormData = z.infer<typeof driverSchema>;
@@ -71,13 +72,29 @@ export function DriversPage() {
   });
 
   const createDriver = useMutation({
-    mutationFn: (formData: DriverFormData) => api.post('/drivers', formData),
+    mutationFn: (formData: DriverFormData) =>
+      api.post('/drivers', {
+        ...formData,
+        email: formData.email.trim().toLowerCase(),
+        assigned_bus_id: formData.assigned_bus_id || undefined,
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['drivers'] });
+      queryClient.invalidateQueries({ queryKey: ['buses-list'] });
       setShowCreateModal(false);
       toast.success('Driver registered successfully');
     },
     onError: (err: any) => toast.error(err.response?.data?.detail || 'Failed to create driver'),
+  });
+
+  const deleteDriver = useMutation({
+    mutationFn: (id: string) => api.delete(`/drivers/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['drivers'] });
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      toast.success('Driver deleted successfully');
+    },
+    onError: (err: any) => toast.error(err.response?.data?.detail || 'Failed to delete driver'),
   });
 
   const drivers = data?.items ?? [];
@@ -157,6 +174,17 @@ export function DriversPage() {
                   >
                     <Pencil className="w-4 h-4" />
                   </button>
+                  <button
+                    onClick={() => {
+                      if (window.confirm(`Remove driver ${driver.user?.full_name || driver.user?.email || ''}?`)) {
+                        deleteDriver.mutate(driver.id);
+                      }
+                    }}
+                    className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
+                    title="Delete Driver"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
 
@@ -205,6 +233,7 @@ export function DriversPage() {
 
       {showCreateModal && (
         <CreateDriverModal
+          buses={busesList}
           onClose={() => setShowCreateModal(false)}
           onSubmit={(data) => createDriver.mutate(data)}
         />
@@ -331,12 +360,15 @@ function EditDriverModal({
 }
 
 function CreateDriverModal({
+  buses,
   onClose,
   onSubmit,
 }: {
+  buses: BusType[];
   onClose: () => void;
   onSubmit: (data: DriverFormData) => void;
 }) {
+  const [showPassword, setShowPassword] = useState(false);
   const { register, handleSubmit, formState: { errors } } = useForm<DriverFormData>({
     resolver: zodResolver(driverSchema),
   });
@@ -374,14 +406,38 @@ function CreateDriverModal({
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">Password *</label>
-              <input
-                type="password"
-                {...register('password')}
-                placeholder="Min 6 chars"
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-sm"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  {...register('password')}
+                  placeholder="Min 6 chars"
+                  className="w-full px-3 py-2 pr-9 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
               {errors.password && <p className="text-xs text-red-500 mt-1">{errors.password.message}</p>}
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">Assign Bus (Optional)</label>
+            <select
+              {...register('assigned_bus_id')}
+              className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-sm"
+            >
+              <option value="">-- Unassigned --</option>
+              {buses.map((bus) => (
+                <option key={bus.id} value={bus.id}>
+                  {bus.bus_number}{bus.registration_number ? ` (${bus.registration_number})` : ''}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

@@ -8,6 +8,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.firebase_bridge import firestore_commit_writes
 from app.core.firebase_sync import schedule_firebase_sync
 from app.core.geocoding import nearby_nashik_landmarks, reverse_geocode, search_nashik_landmarks
 from app.models.bus import Bus
@@ -77,7 +78,9 @@ async def create_route(
 
     route = Route(**data.model_dump())
     db.add(route)
-    await db.flush()
+    await db.commit()
+    await db.refresh(route)
+    schedule_firebase_sync()
     return RouteResponse.model_validate(route)
 
 
@@ -265,7 +268,9 @@ async def update_route(
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(route, key, value)
 
-    await db.flush()
+    await db.commit()
+    await db.refresh(route)
+    schedule_firebase_sync()
     return RouteResponse.model_validate(route)
 
 
@@ -281,7 +286,16 @@ async def delete_route(
         raise HTTPException(status_code=404, detail="Route not found")
     if current_user.role == UserRole.SCHOOL_ADMIN and route.school_id != current_user.school_id:
         raise HTTPException(status_code=403, detail="Access denied")
+    assigned_buses = (await db.execute(select(Bus).where(Bus.assigned_route_id == route_id))).scalars().all()
+    for b in assigned_buses:
+        b.assigned_route_id = None
     await db.delete(route)
+    await db.commit()
+    try:
+        await firestore_commit_writes(deletes=[("routes", route_id)])
+    except Exception:
+        pass
+    schedule_firebase_sync()
 
 
 @router.get("/{route_id}/stops", response_model=list[RouteStopResponse])

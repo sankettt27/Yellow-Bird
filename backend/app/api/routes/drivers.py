@@ -36,16 +36,25 @@ async def create_driver(
     current_user: User = Depends(require_school_admin),
 ):
     """Register a new driver. Creates a User and links a Driver profile."""
-    # Check if email exists
-    result = await db.execute(select(User).where(User.email == data.email))
+    clean_email = data.email.strip().lower()
+    if not clean_email or "@" not in clean_email or " " in clean_email:
+        raise HTTPException(status_code=400, detail="Please enter a valid driver email")
+
+    # Check if email exists (case-insensitive)
+    result = await db.execute(select(User).where(func.lower(User.email) == clean_email))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
 
+    if data.assigned_bus_id:
+        bus = await db.get(Bus, data.assigned_bus_id)
+        if not bus or bus.school_id != current_user.school_id:
+            raise HTTPException(status_code=400, detail="Selected bus does not belong to this school")
+
     # Create User
     new_user = User(
-        email=data.email,
+        email=clean_email,
         password_hash=hash_password(data.password),
-        full_name=data.full_name,
+        full_name=data.full_name.strip(),
         phone=data.phone,
         role=UserRole.DRIVER,
         school_id=current_user.school_id,
@@ -579,10 +588,44 @@ async def update_driver(
     driver = result.scalar_one_or_none()
     if not driver:
         raise HTTPException(status_code=404, detail="Driver not found")
+    if current_user.role == UserRole.SCHOOL_ADMIN and driver.user and driver.user.school_id != current_user.school_id:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     update_data = data.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(driver, key, value)
 
-    await db.flush()
+    await db.commit()
+    await db.refresh(driver)
+    if driver.user:
+        try:
+            await sync_single_user_to_firebase(db, driver.user)
+            schedule_firebase_sync()
+        except Exception:
+            pass
     return DriverResponse.model_validate(driver)
+
+
+@router.delete("/{driver_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_driver(
+    driver_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_school_admin),
+):
+    """Delete a driver profile and its linked user login account."""
+    result = await db.execute(
+        select(Driver).options(selectinload(Driver.user)).where(Driver.id == driver_id)
+    )
+    driver = result.scalar_one_or_none()
+    if not driver:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    if current_user.role == UserRole.SCHOOL_ADMIN and driver.user and driver.user.school_id != current_user.school_id:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    linked_user = driver.user
+    await db.delete(driver)
+    await db.flush()
+    if linked_user is not None:
+        await db.delete(linked_user)
+    await db.commit()
+    schedule_firebase_sync()

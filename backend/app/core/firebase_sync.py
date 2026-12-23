@@ -23,6 +23,7 @@ from app.core.firebase_bridge import (
     firebase_auth_batch_upsert,
     firebase_auth_delete_user,
     firestore_commit_writes,
+    firestore_list_collection,
     firestore_upsert_document,
     is_firebase_configured,
 )
@@ -518,7 +519,19 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
             },
         ))
 
-    await firestore_commit_writes(upserts=upserts)
+    deletes: list[tuple[str, str]] = []
+    live_route_ids = {r.id for r in routes}
+    live_bus_ids = {b.id for b in buses}
+    try:
+        for fs_col, live_ids in (("routes", live_route_ids), ("buses", live_bus_ids)):
+            for doc in await firestore_list_collection(fs_col):
+                did = str(doc.get("_doc_id") or doc.get("id") or "")
+                if did and did not in live_ids:
+                    deletes.append((fs_col, did))
+    except Exception:
+        pass
+
+    await firestore_commit_writes(upserts=upserts, deletes=deletes)
     return {
         "auth_users": len(auth_records),
         "firestore_docs": len(upserts),

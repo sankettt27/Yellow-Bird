@@ -305,12 +305,14 @@ export function TrackingPage() {
     };
   }, []);
 
-  // Filter live locations to this admin's school fleet once bus list has loaded.
-  const visibleLocations = buses.length > 0
+  // Filter live locations strictly to this admin's non-inactive school buses once loaded.
+  const visibleLocations = busesData !== undefined
     ? Object.fromEntries(
-        Object.entries(locations).filter(([busId]) => buses.some((b) => b.id === busId))
+        Object.entries(locations).filter(([busId]) =>
+          buses.some((b) => b.id === busId && b.status !== 'inactive' && b.status !== 'maintenance')
+        )
       )
-    : locations;
+    : {};
 
   const activeBusesCount = Object.keys(visibleLocations).length;
   const selectedLoc = selectedBusId ? visibleLocations[selectedBusId] : null;
