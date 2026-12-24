@@ -118,7 +118,11 @@ def _build_rider_view_doc(
     return doc
 
 
-async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
+async def sync_all_to_firebase(
+    db: AsyncSession,
+    include_auth: bool = True,
+    tenant_scoped: bool = False,
+) -> dict[str, int]:
     """
     Full snapshot mirror from PostgreSQL -> Firebase Auth + Cloud Firestore.
     Safe and idempotent; intended to run at startup and after Admin mutations.
@@ -195,8 +199,10 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
     staff_by_user_id: dict[str, Staff] = {sf.user_id: sf for sf in staff_members if sf.user_id}
 
     # 1. Sync Firebase Auth users (with bcrypt password hashes)
-    auth_records = [r for u in users if (r := _user_to_auth_record(u)) is not None]
-    await firebase_auth_batch_upsert(auth_records)
+    auth_records: list[dict[str, Any]] = []
+    if include_auth:
+        auth_records = [r for u in users if (r := _user_to_auth_record(u)) is not None]
+        await firebase_auth_batch_upsert(auth_records)
 
     # 2. Build Firestore documents batch
     upserts: list[tuple[str, str, dict[str, Any]]] = []
@@ -359,6 +365,8 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
                 {
                     "id": route.id,
                     "name": route.name,
+                    "version": route.version or 1,
+                    "is_active": bool(route.is_active),
                     "stops": route_stops_list,
                 }
                 if route
@@ -522,10 +530,14 @@ async def sync_all_to_firebase(db: AsyncSession) -> dict[str, int]:
     deletes: list[tuple[str, str]] = []
     live_route_ids = {r.id for r in routes}
     live_bus_ids = {b.id for b in buses}
+    scoped_school_ids = {s.id for s in schools} | {u.school_id for u in users if u.school_id}
     try:
         for fs_col, live_ids in (("routes", live_route_ids), ("buses", live_bus_ids)):
             for doc in await firestore_list_collection(fs_col):
                 did = str(doc.get("_doc_id") or doc.get("id") or "")
+                doc_school = str(doc.get("school_id") or "")
+                if tenant_scoped and scoped_school_ids and doc_school not in scoped_school_ids:
+                    continue
                 if did and did not in live_ids:
                     deletes.append((fs_col, did))
     except Exception:
@@ -800,25 +812,59 @@ async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str
     return {"auth_ok": auth_ok, "user_ok": user_ok}
 
 
+_sync_task: asyncio.Task | None = None
+_sync_requested = False
+_pending_sync_schemas: set[str | None] = set()
+_sync_all_tenants = False
+_UNSET = object()
+
+
 async def _run_sync_background() -> None:
-    global _sync_requested
+    global _sync_requested, _sync_all_tenants
+    from app.core.tenant_db import list_registered_tenants, open_tenant_session
+
     try:
         while _sync_requested:
             await asyncio.sleep(0.4)
             _sync_requested = False
-            async with async_session_factory() as session:
-                counts = await sync_all_to_firebase(session)
-                logger.info("Firebase sync completed: %s", counts)
+            sync_all = _sync_all_tenants
+            _sync_all_tenants = False
+            schemas_to_sync: list[str | None] = list(_pending_sync_schemas)
+            _pending_sync_schemas.clear()
+
+            if sync_all or not schemas_to_sync:
+                async with open_tenant_session(None) as session:
+                    counts = await sync_all_to_firebase(session, tenant_scoped=True)
+                    logger.info("Firebase sync completed (central): %s", counts)
+                for tenant in await list_registered_tenants():
+                    async with open_tenant_session(tenant.schema_name) as session:
+                        counts = await sync_all_to_firebase(session, tenant_scoped=True)
+                        logger.info("Firebase sync completed (%s): %s", tenant.schema_name, counts)
+            else:
+                for schema_name in schemas_to_sync:
+                    async with open_tenant_session(schema_name) as session:
+                        counts = await sync_all_to_firebase(
+                            session,
+                            tenant_scoped=(schema_name is not None),
+                        )
+                        logger.info("Firebase sync completed (%s): %s", schema_name or "central", counts)
     except Exception as exc:
         logger.warning("Background Firebase sync error: %s", exc)
 
 
-def schedule_firebase_sync() -> None:
+def schedule_firebase_sync(schema_name: Any = _UNSET, *, all_tenants: bool = False) -> None:
     """Schedule a debounced non-blocking PostgreSQL -> Firebase mirror sync."""
     if not is_firebase_configured():
         return
-    global _sync_task, _sync_requested
+    global _sync_task, _sync_requested, _sync_all_tenants
+    from app.core.tenant_db import current_tenant_schema
+
     _sync_requested = True
+    if all_tenants:
+        _sync_all_tenants = True
+    else:
+        resolved = current_tenant_schema.get() if schema_name is _UNSET else schema_name
+        _pending_sync_schemas.add(resolved)
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -898,4 +944,4 @@ def register_firebase_sync_hooks() -> None:
             except RuntimeError:
                 pass
         if needs_sync:
-            schedule_firebase_sync()
+            schedule_firebase_sync(schema_name=session.info.get("tenant_schema"))

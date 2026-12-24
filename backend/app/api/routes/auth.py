@@ -5,8 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
-from app.core.database import get_db
+from app.core.database import generate_uuid, get_db
 from app.core.config import get_settings
+from app.core.tenant_db import (
+    check_email_exists_globally,
+    list_registered_tenants,
+    make_tenant_schema_name,
+    open_tenant_session,
+    provision_tenant_for_school,
+    resolve_tenant_for_email,
+)
 from app.core.security import hash_password, verify_password, create_access_token
 from app.core.email import send_password_reset_email, send_otp_email
 from app.core.firebase_bridge import (
@@ -43,11 +51,14 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 EMAIL_OTP_STORE: dict[str, dict] = {}
 
 
-@router.post("/login", response_model=TokenResponse)
-async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
-    """Authenticate a user with email and password (with Firebase reset-password sync)."""
-    email_clean = data.email.strip().lower()
-    result = await db.execute(select(User).where(func.lower(User.email) == email_clean))
+async def _authenticate_in_session(
+    session: AsyncSession,
+    *,
+    email_clean: str,
+    password: str,
+    tenant_schema: str | None,
+) -> TokenResponse:
+    result = await session.execute(select(User).where(func.lower(User.email) == email_clean))
     user = result.scalar_one_or_none()
 
     if not user:
@@ -56,12 +67,11 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
             detail="Invalid email or password. Please check your credentials and try again.",
         )
 
-    if not verify_password(data.password, user.password_hash):
-        fb_user = await firebase_verify_password(user.email, data.password)
+    if not verify_password(password, user.password_hash):
+        fb_user = await firebase_verify_password(user.email, password)
         fb_email = (fb_user.get("email") or "").strip().lower() if fb_user else ""
         if fb_user and fb_email == user.email.strip().lower() and user.is_active:
-            # User reset their password via Firebase Authentication — keep PostgreSQL in sync
-            user.password_hash = hash_password(data.password)
+            user.password_hash = hash_password(password)
         else:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -76,13 +86,15 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
 
     user.last_login = datetime.now(timezone.utc)
 
-    token_data = {"sub": user.id, "role": user.role.value}
+    token_data: dict[str, str] = {"sub": user.id, "role": user.role.value}
+    if tenant_schema:
+        token_data["tenant"] = tenant_schema
     if user.role == UserRole.DRIVER:
         session_id = uuid.uuid4().hex
         user.session_token = session_id
         token_data["sid"] = session_id
 
-    await db.commit()
+    await session.commit()
 
     if user.role in (
         UserRole.BUS_COORDINATOR,
@@ -92,7 +104,7 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
         UserRole.PARENT,
     ):
         try:
-            await sync_single_user_to_firebase(db, user)
+            await sync_single_user_to_firebase(session, user)
         except Exception:
             pass
 
@@ -107,6 +119,99 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
         access_token=token,
         firebase_token=firebase_token,
         user=UserResponse.model_validate(user),
+    )
+
+
+async def _create_isolated_school_and_admin(
+    *,
+    school_name: str,
+    full_name: str,
+    email_clean: str,
+    phone: str | None,
+    password: str,
+    force_firebase_password_update: bool = False,
+) -> TokenResponse:
+    """Create a dedicated tenant DB/schema, School, and School Admin with zero cross-school data."""
+    if await check_email_exists_globally(email_clean):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email already exists. Please sign in instead.",
+        )
+
+    school_id = generate_uuid()
+    schema_name = make_tenant_schema_name(school_id)
+    await provision_tenant_for_school(
+        school_id=school_id,
+        school_name=school_name,
+        admin_email=email_clean,
+        schema_name=schema_name,
+    )
+
+    async with open_tenant_session(schema_name) as tdb:
+        school = School(
+            id=school_id,
+            name=school_name,
+            phone=phone,
+            email=email_clean,
+            is_active=True,
+            settings={"timezone": "Asia/Kolkata"},
+        )
+        tdb.add(school)
+        await tdb.flush()
+
+        user = User(
+            email=email_clean,
+            password_hash=hash_password(password),
+            full_name=full_name,
+            phone=phone,
+            role=UserRole.SCHOOL_ADMIN,
+            school_id=school.id,
+            is_active=True,
+        )
+        tdb.add(user)
+        await tdb.commit()
+        await tdb.refresh(user)
+
+    rec = _user_to_auth_record(user)
+    if rec:
+        await firebase_auth_batch_upsert([rec], force_password_update=force_firebase_password_update)
+    schedule_firebase_sync(schema_name=schema_name)
+
+    token = create_access_token(
+        data={"sub": user.id, "role": user.role.value, "tenant": schema_name}
+    )
+    firebase_token = create_firebase_custom_token(
+        uid=user.id,
+        role=user.role.value,
+        school_id=user.school_id,
+    )
+
+    return TokenResponse(
+        access_token=token,
+        firebase_token=firebase_token,
+        user=UserResponse.model_validate(user),
+    )
+
+
+@router.post("/login", response_model=TokenResponse)
+async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
+    """Authenticate a user with email and password across isolated tenant DBs or legacy central DB."""
+    email_clean = data.email.strip().lower()
+    tenant_schema = await resolve_tenant_for_email(email_clean)
+    if tenant_schema:
+        async with open_tenant_session(tenant_schema) as tdb:
+            return await _authenticate_in_session(
+                tdb,
+                email_clean=email_clean,
+                password=data.password,
+                tenant_schema=tenant_schema,
+            )
+
+    return await _authenticate_in_session(
+        db,
+        email_clean=email_clean,
+        password=data.password,
+        tenant_schema=None,
     )
 
 
@@ -129,13 +234,16 @@ async def register_user(
     if current_user.role == UserRole.SCHOOL_ADMIN and data.school_id != current_user.school_id:
         raise HTTPException(status_code=403, detail="Cannot create users for another school")
 
-    # Check if email already exists
-    existing = await db.execute(select(User).where(User.email == data.email))
+    # Check if email already exists across any tenant or central DB
+    clean_email = data.email.strip().lower()
+    if await check_email_exists_globally(clean_email):
+        raise HTTPException(status_code=400, detail="Email already registered")
+    existing = await db.execute(select(User).where(func.lower(User.email) == clean_email))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
 
     user = User(
-        email=data.email,
+        email=clean_email,
         password_hash=hash_password(data.password),
         full_name=data.full_name,
         phone=data.phone,
@@ -191,21 +299,12 @@ async def update_profile(
 # ─── Password Reset ──────────────────────────────────────────
 
 
-@router.post("/forgot-password")
-async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
-    """
-    Request a password reset email via Firebase Authentication (with email relay fallback).
-    Always returns success to prevent email enumeration.
-    """
+async def _handle_forgot_password_in_session(session: AsyncSession, email_clean: str) -> None:
     settings = get_settings()
-    email_clean = data.email.strip().lower()
-
-    # Look up user case-insensitively
-    result = await db.execute(select(User).where(func.lower(User.email) == email_clean))
+    result = await session.execute(select(User).where(func.lower(User.email) == email_clean))
     user = result.scalar_one_or_none()
 
     if user and user.is_active:
-        # Ensure user exists in Firebase Auth without overwriting an already-reset Firebase password
         existing_fb = await firebase_lookup_user_by_email(user.email)
         if not existing_fb:
             rec = _user_to_auth_record(user)
@@ -213,10 +312,8 @@ async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depend
                 await firebase_auth_batch_upsert([rec])
 
         fb_sent = await firebase_send_password_reset_email(user.email)
-
         if not fb_sent:
-            # Invalidate any existing unused tokens for this user
-            existing_tokens = await db.execute(
+            existing_tokens = await session.execute(
                 select(PasswordResetToken).where(
                     PasswordResetToken.user_id == user.id,
                     PasswordResetToken.used == False,
@@ -225,85 +322,99 @@ async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depend
             for old_token in existing_tokens.scalars().all():
                 old_token.used = True
 
-            # Generate a new secure token
             token = secrets.token_urlsafe(48)
             expires_at = datetime.now(timezone.utc) + timedelta(
                 minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES
             )
-
             reset_token = PasswordResetToken(
                 user_id=user.id,
                 token=token,
                 expires_at=expires_at,
             )
-            db.add(reset_token)
-            await db.flush()
+            session.add(reset_token)
+            await session.flush()
 
-            # Send the email via SMTP / relay fallback
             await send_password_reset_email(
                 email=user.email,
                 user_name=user.full_name,
                 reset_token=token,
             )
+            await session.commit()
+
+
+@router.post("/forgot-password")
+async def forgot_password(data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Request a password reset email via Firebase Authentication (with email relay fallback).
+    Always returns success to prevent email enumeration.
+    """
+    email_clean = data.email.strip().lower()
+    tenant_schema = await resolve_tenant_for_email(email_clean)
+    if tenant_schema:
+        async with open_tenant_session(tenant_schema) as tdb:
+            await _handle_forgot_password_in_session(tdb, email_clean)
+    else:
+        await _handle_forgot_password_in_session(db, email_clean)
 
     # Always return success (prevents email enumeration)
     return {"message": "If an account exists with that email, a password reset link has been sent."}
 
 
-@router.post("/reset-password")
-async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
-    """
-    Reset password using a valid reset token.
-    """
-    # Find the token
-    result = await db.execute(
-        select(PasswordResetToken).where(PasswordResetToken.token == data.token)
+async def _apply_password_reset_in_session(session: AsyncSession, token: str, new_password: str) -> bool:
+    result = await session.execute(
+        select(PasswordResetToken).where(PasswordResetToken.token == token)
     )
     reset_token = result.scalar_one_or_none()
-
     if not reset_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired reset link. Please request a new one.",
-        )
+        return False
 
-    # Check if already used
     if reset_token.used:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This reset link has already been used. Please request a new one.",
         )
 
-    # Check if expired
     if datetime.now(timezone.utc) > reset_token.expires_at:
         reset_token.used = True
-        await db.flush()
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This reset link has expired. Please request a new one.",
         )
 
-    # Find the user
-    user_result = await db.execute(
+    user_result = await session.execute(
         select(User).where(User.id == reset_token.user_id)
     )
     user = user_result.scalar_one_or_none()
-
     if not user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="User not found.",
         )
 
-    # Update password
-    user.password_hash = hash_password(data.new_password)
-
-    # Mark token as used
+    user.password_hash = hash_password(new_password)
     reset_token.used = True
+    await session.commit()
+    return True
 
-    await db.flush()
 
-    return {"message": "Your password has been reset successfully. You can now sign in with your new password."}
+@router.post("/reset-password")
+async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Reset password using a valid reset token across central or tenant databases.
+    """
+    if await _apply_password_reset_in_session(db, data.token, data.new_password):
+        return {"message": "Your password has been reset successfully. You can now sign in with your new password."}
+
+    for tenant in await list_registered_tenants():
+        async with open_tenant_session(tenant.schema_name) as tdb:
+            if await _apply_password_reset_in_session(tdb, data.token, data.new_password):
+                return {"message": "Your password has been reset successfully. You can now sign in with your new password."}
+
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Invalid or expired reset link. Please request a new one.",
+    )
 
 
 # ─── School Self-Registration (New School Admin Onboarding) ───
@@ -325,9 +436,8 @@ async def send_registration_email_otp(
             detail="Please provide a valid email address.",
         )
 
-    # Check if user already exists
-    existing = await db.execute(select(User).where(User.email == email_clean))
-    if existing.scalar_one_or_none():
+    # Check if user already exists globally
+    if await check_email_exists_globally(email_clean):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="An account with this email already exists. Please sign in instead.",
@@ -445,59 +555,16 @@ async def register_new_school_and_admin(
             detail="Invalid verification code. Please verify the code and try again.",
         )
 
-    # Ensure email is still unique
-    existing = await db.execute(select(User).where(User.email == email_clean))
-    if existing.scalar_one_or_none():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="An account with this email already exists. Please sign in instead.",
-        )
-
-    # 1. Create the new school entity
-    school = School(
-        name=data.school_name.strip(),
-        phone=data.phone.strip() if data.phone else None,
-        email=email_clean,
-        is_active=True,
-        settings={"timezone": "Asia/Kolkata"},
-    )
-    db.add(school)
-    await db.flush()
-
-    # 2. Create the school admin user
-    user = User(
-        email=email_clean,
-        password_hash=hash_password(data.password),
+    response = await _create_isolated_school_and_admin(
+        school_name=data.school_name.strip(),
         full_name=data.full_name.strip(),
+        email_clean=email_clean,
         phone=data.phone.strip() if data.phone else None,
-        role=UserRole.SCHOOL_ADMIN,
-        school_id=school.id,
-        is_active=True,
+        password=data.password,
+        force_firebase_password_update=False,
     )
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-
-    # Consume the OTP so it cannot be reused
     EMAIL_OTP_STORE.pop(email_clean, None)
-
-    # Issue 365-day access token + Firebase custom token
-    token = create_access_token(data={"sub": user.id, "role": user.role.value})
-    firebase_token = create_firebase_custom_token(
-        uid=user.id,
-        role=user.role.value,
-        school_id=user.school_id,
-    )
-    rec = _user_to_auth_record(user)
-    if rec:
-        await firebase_auth_batch_upsert([rec])
-    schedule_firebase_sync()
-
-    return TokenResponse(
-        access_token=token,
-        firebase_token=firebase_token,
-        user=UserResponse.model_validate(user),
-    )
+    return response
 
 
 @router.post("/firebase-register/prepare")
@@ -521,8 +588,7 @@ async def prepare_firebase_school_registration(
             detail="Please provide a valid email address.",
         )
 
-    existing = await db.execute(select(User).where(func.lower(User.email) == email_clean))
-    if existing.scalar_one_or_none():
+    if await check_email_exists_globally(email_clean):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="An account with this email already exists. Please sign in instead.",
@@ -587,52 +653,12 @@ async def complete_firebase_school_registration(
             detail="Verified Firebase account does not contain a valid email address.",
         )
 
-    existing = await db.execute(select(User).where(func.lower(User.email) == email_clean))
-    if existing.scalar_one_or_none():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="An account with this email already exists. Please sign in instead.",
-        )
-
-    school = School(
-        name=data.school_name.strip(),
-        phone=data.phone.strip() if data.phone else None,
-        email=email_clean,
-        is_active=True,
-        settings={"timezone": "Asia/Kolkata"},
-    )
-    db.add(school)
-    await db.flush()
-
-    user = User(
-        email=email_clean,
-        password_hash=hash_password(data.password),
+    return await _create_isolated_school_and_admin(
+        school_name=data.school_name.strip(),
         full_name=data.full_name.strip(),
+        email_clean=email_clean,
         phone=data.phone.strip() if data.phone else None,
-        role=UserRole.SCHOOL_ADMIN,
-        school_id=school.id,
-        is_active=True,
-    )
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-
-    # Replace pending temporary Firebase UID with the real user.id + chosen password hash & claims
-    rec = _user_to_auth_record(user)
-    if rec:
-        await firebase_auth_batch_upsert([rec], force_password_update=True)
-    schedule_firebase_sync()
-
-    token = create_access_token(data={"sub": user.id, "role": user.role.value})
-    firebase_token = create_firebase_custom_token(
-        uid=user.id,
-        role=user.role.value,
-        school_id=user.school_id,
-    )
-
-    return TokenResponse(
-        access_token=token,
-        firebase_token=firebase_token,
-        user=UserResponse.model_validate(user),
+        password=data.password,
+        force_firebase_password_update=True,
     )
 

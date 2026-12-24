@@ -14,6 +14,11 @@ from sqlalchemy import text
 from app.core.config import get_settings
 from app.core.database import create_tables, engine
 from app.core.firebase_sync import register_firebase_sync_hooks, schedule_firebase_sync
+from app.core.tenant_db import (
+    dispose_tenant_engines,
+    migrate_anchor_admin_to_tenant,
+    register_tenant_session_hooks,
+)
 from app.api.routes import coordinators, route_reviews, auth, schools, buses, dashboard, tracking, users, drivers, staff, students, routes, parents, driver_routes, notifications, reports, settings as admin_settings
 
 settings = get_settings()
@@ -52,10 +57,16 @@ async def lifespan(app: FastAPI):
     from app.seed import seed_demo_data
     await seed_demo_data()
 
+    # Ensure existing anchor admin (`microsoftsanket72@gmail.com`) and all future admins
+    # run in their own isolated schema/database.
+    await migrate_anchor_admin_to_tenant()
+
+    register_tenant_session_hooks()
     register_firebase_sync_hooks()
-    schedule_firebase_sync()
+    schedule_firebase_sync(all_tenants=True)
 
     yield
+    await dispose_tenant_engines()
     logger.info("🛑 Shutting down YellowBird API")
 
 

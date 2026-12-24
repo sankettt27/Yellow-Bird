@@ -10,6 +10,7 @@ from sqlalchemy import select, func, or_
 
 from app.core.database import get_db
 from app.core.security import hash_password
+from app.core.tenant_db import check_email_exists_globally
 from app.models.user import User
 from app.models.driver import Driver
 from app.models.bus import Bus
@@ -104,16 +105,17 @@ async def create_user(
             raise HTTPException(status_code=400, detail="Select a bus belonging to this school")
         data = data.model_copy(update={"school_id": bus.school_id})
 
-    # Check for duplicate email
-    existing = await db.execute(select(User).where(User.email == data.email))
-    if existing.scalar_one_or_none():
+    # Check for duplicate email across current tenant and global index
+    clean_email = data.email.strip().lower()
+    existing = await db.execute(select(User).where(func.lower(User.email) == clean_email))
+    if existing.scalar_one_or_none() or await check_email_exists_globally(clean_email):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A user with this email already exists",
         )
 
     user = User(
-        email=data.email,
+        email=clean_email,
         password_hash=hash_password(data.password),
         full_name=data.full_name,
         phone=data.phone,

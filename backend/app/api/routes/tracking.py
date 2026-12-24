@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import selectinload
 
-from app.core.database import get_db, async_session_factory
+from app.core.database import get_db
+from app.core.tenant_db import open_tenant_session, resolve_tenant_for_user_id
 from app.core.security import decode_access_token
 from app.core.firebase_bridge import (
     firestore_list_collection,
@@ -791,6 +792,9 @@ async def driver_gps_websocket(websocket: WebSocket, bus_id: str):
         return
 
     driver_user_id = payload.get("sub", "")
+    tenant_schema = payload.get("tenant")
+    if not tenant_schema and driver_user_id:
+        tenant_schema = await resolve_tenant_for_user_id(driver_user_id)
     await manager.connect_driver(websocket, driver_user_id)
 
     try:
@@ -814,7 +818,7 @@ async def driver_gps_websocket(websocket: WebSocket, bus_id: str):
 
             # Persist location and handle route progress (non-blocking in DB)
             if location.trip_id:
-                async with async_session_factory() as db_session:
+                async with open_tenant_session(tenant_schema) as db_session:
                     # 1. Update bus position
                     bus_result = await db_session.execute(select(Bus).where(Bus.id == bus_id))
                     bus = bus_result.scalar_one_or_none()

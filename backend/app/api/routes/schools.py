@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from app.core.database import get_db
+from app.core.tenant_db import list_registered_tenants, open_tenant_session
 from app.models.school import School
 from app.models.user import User
 from app.models.enums import UserRole
@@ -30,7 +31,18 @@ async def get_public_registered_schools(
         .where(School.is_active == True)
         .order_by(School.name.asc())
     )
-    schools = result.scalars().all()
+    schools_by_id: dict[str, School] = {s.id: s for s in result.scalars().all()}
+
+    if not db.info.get("tenant_schema"):
+        for tenant in await list_registered_tenants():
+            async with open_tenant_session(tenant.schema_name) as tdb:
+                t_schools = (
+                    await tdb.execute(select(School).where(School.is_active == True))
+                ).scalars().all()
+                for s in t_schools:
+                    schools_by_id.setdefault(s.id, s)
+
+    schools = sorted(schools_by_id.values(), key=lambda s: (s.name or "").lower())
     return [
         {
             "id": s.id,

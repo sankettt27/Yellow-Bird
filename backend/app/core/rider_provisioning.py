@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
+from app.core.tenant_db import check_email_exists_globally
 from app.models.bus import Bus
 from app.models.enums import UserRole
 from app.models.route import BusStop
@@ -74,7 +75,7 @@ async def create_rider_user(
     existing = (
         await db.execute(select(User).where(User.email.ilike(clean_email)))
     ).scalar_one_or_none()
-    if existing:
+    if existing or await check_email_exists_globally(clean_email):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A user with this email already exists",
