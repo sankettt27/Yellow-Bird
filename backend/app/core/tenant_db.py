@@ -123,9 +123,9 @@ async def ensure_tenant_storage(schema_name: str) -> str:
             await conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"'))
             await conn.execute(text(f'SET LOCAL search_path TO "{schema_name}"'))
             await conn.run_sync(Base.metadata.create_all)
-            await conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
-            await conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
-            await conn.execute(text("ALTER TABLE staff ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
+            await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
+            await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
+            await conn.execute(text("ALTER TABLE IF EXISTS staff ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
         _initialized_tenants.add(schema_name)
         return f"schema:{schema_name}"
 

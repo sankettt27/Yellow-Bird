@@ -46,9 +46,12 @@ async def lifespan(app: FastAPI):
             await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'BUS_COORDINATOR'"))
             await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'STUDENT'"))
             await admin_conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'STAFF'"))
-            await admin_conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
-            await admin_conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
-            await admin_conn.execute(text("ALTER TABLE staff ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
+    await create_tables()
+    if engine.dialect.name == "postgresql":
+        async with engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
+            await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
+            await conn.execute(text("ALTER TABLE IF EXISTS staff ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
     elif engine.dialect.name == "sqlite":
         async with engine.begin() as conn:
             cols = (await conn.execute(text("PRAGMA table_info(students)"))).fetchall()
@@ -59,7 +62,6 @@ async def lifespan(app: FastAPI):
             staff_cols = (await conn.execute(text("PRAGMA table_info(staff)"))).fetchall()
             if staff_cols and not any(col[1] == "assigned_route_id" for col in staff_cols):
                 await conn.execute(text("ALTER TABLE staff ADD COLUMN assigned_route_id VARCHAR(36)"))
-    await create_tables()
     logger.info("✅ Database tables created / verified")
 
     # Seed demo data on first run

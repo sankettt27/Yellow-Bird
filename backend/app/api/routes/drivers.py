@@ -10,6 +10,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.core.tenant_db import check_email_exists_globally
 from app.core.firebase_sync import schedule_firebase_sync, sync_single_user_to_firebase
 from app.core.route_locks import find_active_route_conflict
 from app.models.driver import Driver
@@ -41,9 +42,9 @@ async def create_driver(
     if not clean_email or "@" not in clean_email or " " in clean_email:
         raise HTTPException(status_code=400, detail="Please enter a valid driver email")
 
-    # Check if email exists (case-insensitive)
+    # Check if email exists (case-insensitive across current tenant and all other tenants)
     result = await db.execute(select(User).where(func.lower(User.email) == clean_email))
-    if result.scalar_one_or_none():
+    if result.scalar_one_or_none() or await check_email_exists_globally(clean_email):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     if data.assigned_bus_id:
