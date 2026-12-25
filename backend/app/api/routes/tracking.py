@@ -18,6 +18,7 @@ from app.core.security import decode_access_token
 from app.core.firebase_bridge import (
     firestore_commit_writes,
     firestore_list_collection,
+    firestore_merge_fields,
     is_firebase_configured,
     read_rtdb_live_buses,
     send_fcm_push,
@@ -25,7 +26,7 @@ from app.core.firebase_bridge import (
     sync_live_bus_to_firebase,
 )
 from app.models import Trip, Bus, Driver, TripLocation, DeviceToken
-from app.models.enums import TripStatus, BusStatus, DriverStatus, UserRole
+from app.models.enums import TripStatus, TripType, BusStatus, DriverStatus, UserRole
 from app.schemas import TripCreate, TripResponse, LocationUpdate, PaginatedResponse
 from app.api.deps import get_current_user
 from app.models.user import User
@@ -583,17 +584,141 @@ async def get_my_active_trip(
     return TripResponse.model_validate(latest_trip)
 
 
-@router.get("/trips/active", response_model=list[TripResponse])
+class ActiveTripFeedItem(TripResponse):
+    bus_number: str | None = None
+    school_id: str | None = None
+    driver_user_id: str | None = None
+    route_name: str | None = None
+    direction: str | None = None
+    upcoming_stop_name: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    speed_kmh: float = 0.0
+
+
+@router.get("/trips/active", response_model=list[ActiveTripFeedItem])
 async def get_active_trips(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Get all currently active (in-progress) trips."""
-    result = await db.execute(
-        select(Trip).where(Trip.status == TripStatus.IN_PROGRESS)
+    """
+    Get all currently active (in-progress, <12h old) trips for the caller's school,
+    combining PostgreSQL `Trip` records with live Firebase `live_buses` snapshots so
+    Student/Staff portals always reflect newly started trips even if one channel lags.
+    """
+    query = (
+        select(Trip)
+        .join(Bus, Trip.bus_id == Bus.id)
+        .options(
+            selectinload(Trip.bus),
+            selectinload(Trip.route),
+            selectinload(Trip.driver),
+        )
+        .where(Trip.status == TripStatus.IN_PROGRESS)
     )
+    if current_user.role != UserRole.SUPER_ADMIN and current_user.school_id:
+        query = query.where(Bus.school_id == current_user.school_id)
+
+    result = await db.execute(query.order_by(Trip.started_at.desc().nullslast()))
     trips = result.scalars().all()
-    return [TripResponse.model_validate(t) for t in trips]
+
+    items_by_bus: dict[str, ActiveTripFeedItem] = {}
+    for t in trips:
+        if _calculate_trip_age_hours(t.started_at) >= 12.0:
+            continue
+        direction = (
+            "COLLEGE_TO_HOME"
+            if t.trip_type in (TripType.DROP, TripType.EVENING)
+            else "HOME_TO_COLLEGE"
+        )
+        items_by_bus[t.bus_id] = ActiveTripFeedItem(
+            id=t.id,
+            bus_id=t.bus_id,
+            driver_id=t.driver_id,
+            route_id=t.route_id,
+            status=t.status,
+            trip_type=t.trip_type,
+            started_at=t.started_at,
+            ended_at=t.ended_at,
+            distance_km=t.distance_km,
+            avg_speed_kmh=t.avg_speed_kmh,
+            created_at=t.created_at,
+            bus_number=t.bus.bus_number if t.bus else None,
+            school_id=t.bus.school_id if t.bus else current_user.school_id,
+            driver_user_id=t.driver.user_id if t.driver else None,
+            route_name=t.route.name if t.route else None,
+            direction=direction,
+            latitude=t.bus.current_latitude if t.bus else None,
+            longitude=t.bus.current_longitude if t.bus else None,
+            speed_kmh=float(t.bus.current_speed or 0.0) if t.bus else 0.0,
+        )
+
+    # Supplement with Firestore `live_buses` in case a client started a trip before DB mirror finished.
+    fs_docs = await firestore_list_collection("live_buses", page_size=200)
+    stale_cutoff_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (12 * 3600 * 1000)
+    for raw in fs_docs:
+        bus_id = str(raw.get("bus_id") or raw.get("_doc_id") or "").strip()
+        if not bus_id:
+            continue
+        doc_school_id = raw.get("school_id")
+        if (
+            current_user.role != UserRole.SUPER_ADMIN
+            and current_user.school_id
+            and doc_school_id
+            and doc_school_id != current_user.school_id
+        ):
+            continue
+        status_val = str(raw.get("status") or "").lower()
+        event_val = str(raw.get("event_type") or "").upper()
+        svc_val = str(raw.get("service_state") or "").lower()
+        is_ended_doc = status_val == "completed" or event_val == "TRIP_ENDED" or svc_val == "stopped"
+        if is_ended_doc or (status_val != "in_progress" and svc_val != "active"):
+            continue
+        try:
+            upd_ms = int(raw.get("updated_at_ms") or raw.get("heartbeat_at_ms") or 0)
+        except (TypeError, ValueError):
+            upd_ms = 0
+        if upd_ms and upd_ms < stale_cutoff_ms:
+            continue
+        if bus_id in items_by_bus:
+            existing = items_by_bus[bus_id]
+            existing.upcoming_stop_name = raw.get("upcoming_stop_name") or existing.upcoming_stop_name
+            if isinstance(raw.get("latitude"), (int, float)) and isinstance(raw.get("longitude"), (int, float)):
+                existing.latitude = float(raw["latitude"])
+                existing.longitude = float(raw["longitude"])
+            continue
+        trip_id = str(raw.get("trip_id") or bus_id)
+        started_dt = (
+            datetime.fromtimestamp(upd_ms / 1000.0, tz=timezone.utc)
+            if upd_ms > 0
+            else datetime.now(timezone.utc)
+        )
+        raw_dir = str(raw.get("direction") or "").upper()
+        trip_type = TripType.DROP if raw_dir == "COLLEGE_TO_HOME" else TripType.PICKUP
+        items_by_bus[bus_id] = ActiveTripFeedItem(
+            id=trip_id,
+            bus_id=bus_id,
+            driver_id=str(raw.get("driver_id") or ""),
+            route_id=raw.get("route_id"),
+            status=TripStatus.IN_PROGRESS,
+            trip_type=trip_type,
+            started_at=started_dt,
+            ended_at=None,
+            distance_km=0.0,
+            avg_speed_kmh=0.0,
+            created_at=started_dt,
+            bus_number=raw.get("bus_number") or "Bus",
+            school_id=doc_school_id or current_user.school_id,
+            driver_user_id=raw.get("driver_user_id"),
+            route_name=raw.get("route_name"),
+            direction=raw_dir or "HOME_TO_COLLEGE",
+            upcoming_stop_name=raw.get("upcoming_stop_name"),
+            latitude=float(raw["latitude"]) if isinstance(raw.get("latitude"), (int, float)) else None,
+            longitude=float(raw["longitude"]) if isinstance(raw.get("longitude"), (int, float)) else None,
+            speed_kmh=float(raw.get("speed") or 0.0) if isinstance(raw.get("speed"), (int, float)) else 0.0,
+        )
+
+    return list(items_by_bus.values())
 
 
 class LiveTelemetrySyncPayload(BaseModel):
@@ -679,6 +804,19 @@ async def sync_live_telemetry(
                 "heartbeat_at_ms": int(now_dt.timestamp() * 1000),
             },
         )
+        if payload.trip_id:
+            await firestore_merge_fields(
+                "trips",
+                payload.trip_id,
+                {
+                    "id": payload.trip_id,
+                    "bus_id": bus.id,
+                    "school_id": bus.school_id,
+                    "status": "completed",
+                    "ended_at": now_dt.isoformat(),
+                    "updated_at_ms": now_ms,
+                },
+            )
         await _emit_rider_trip_alerts(
             db=db,
             bus=bus,
@@ -781,6 +919,44 @@ async def sync_live_telemetry(
         fb_packet["longitude"] = payload.longitude
 
     await sync_live_bus_to_firebase(bus.id, fb_packet)
+    if payload.trip_id and (
+        payload.event_type == "TRIP_STARTED" or payload.upcoming_stop_name is not None
+    ):
+        resolved_route_name = payload.route_name
+        if effective_route_id and not resolved_route_name:
+            route_row = await db.get(Route, effective_route_id)
+            if route_row:
+                resolved_route_name = route_row.name
+        dir_wire = (payload.direction or "HOME_TO_COLLEGE").upper()
+        trip_fs_patch: dict[str, object] = {
+            "id": payload.trip_id,
+            "bus_id": bus.id,
+            "bus_number": bus.bus_number,
+            "driver_user_id": current_user.id,
+            "school_id": bus.school_id,
+            "status": "in_progress",
+            "ended_at": None,
+            "updated_at_ms": now_ms,
+            "speed_kmh": max(0.0, payload.speed),
+        }
+        if effective_route_id:
+            trip_fs_patch["route_id"] = effective_route_id
+        if resolved_route_name:
+            trip_fs_patch["route_name"] = resolved_route_name
+        if payload.direction:
+            trip_fs_patch["direction"] = dir_wire
+            trip_fs_patch["trip_type"] = "drop" if dir_wire == "COLLEGE_TO_HOME" else "pickup"
+        if payload.event_type == "TRIP_STARTED":
+            trip_fs_patch["started_at"] = now_dt.isoformat()
+            trip_fs_patch["created_at"] = now_dt.isoformat()
+            if has_coords:
+                trip_fs_patch["initial_latitude"] = payload.latitude
+                trip_fs_patch["initial_longitude"] = payload.longitude
+        if payload.current_stop_name is not None:
+            trip_fs_patch["current_stop_name"] = payload.current_stop_name
+        if payload.upcoming_stop_name is not None:
+            trip_fs_patch["upcoming_stop_name"] = payload.upcoming_stop_name
+        await firestore_merge_fields("trips", payload.trip_id, trip_fs_patch)
     if payload.event_type == "TRIP_STARTED":
         await _emit_rider_trip_alerts(
             db=db,
@@ -830,14 +1006,26 @@ async def get_all_active_locations(db: AsyncSession = Depends(get_db)):
     ended_buses: set[str] = set()
     stale_cutoff_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (12 * 3600 * 1000)
 
+    def _safe_int(val: object) -> int:
+        try:
+            return int(float(val)) if val is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _safe_float(val: object) -> float:
+        try:
+            return float(val) if val is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
     def _absorb_firebase_map(entries: list[tuple[str, dict]]) -> None:
         for bus_id, raw in entries:
-            if not bus_id:
+            if not bus_id or not isinstance(raw, dict):
                 continue
             status_val = str(raw.get("status") or "").lower()
             event_val = str(raw.get("event_type") or "").upper()
             svc_val = str(raw.get("service_state") or "").lower()
-            upd_ms = int(raw.get("updated_at_ms") or raw.get("heartbeat_at_ms") or 0)
+            upd_ms = _safe_int(raw.get("updated_at_ms") or raw.get("heartbeat_at_ms") or 0)
             if status_val == "completed" or event_val == "TRIP_ENDED" or svc_val == "stopped":
                 if upd_ms >= ts_by_bus.get(bus_id, 0):
                     ended_buses.add(bus_id)
@@ -853,18 +1041,16 @@ async def get_all_active_locations(db: AsyncSession = Depends(get_db)):
             if upd_ms >= ts_by_bus.get(bus_id, 0):
                 ts_by_bus[bus_id] = upd_ms
                 ended_buses.discard(bus_id)
+                safe_ms = upd_ms if 0 < upd_ms < 4102444800000 else int(datetime.now(timezone.utc).timestamp() * 1000)
                 merged[bus_id] = {
                     "bus_id": bus_id,
                     "driver_id": str(raw.get("driver_id") or raw.get("driver_user_id") or ""),
                     "latitude": float(lat),
                     "longitude": float(lng),
-                    "speed": float(raw.get("speed") or 0.0),
-                    "heading": float(raw.get("heading") or 0.0),
-                    "accuracy": float(raw.get("accuracy") or 0.0),
-                    "timestamp": datetime.fromtimestamp(
-                        (upd_ms or int(datetime.now(timezone.utc).timestamp() * 1000)) / 1000.0,
-                        tz=timezone.utc,
-                    ).isoformat(),
+                    "speed": _safe_float(raw.get("speed")),
+                    "heading": _safe_float(raw.get("heading")),
+                    "accuracy": _safe_float(raw.get("accuracy")),
+                    "timestamp": datetime.fromtimestamp(safe_ms / 1000.0, tz=timezone.utc).isoformat(),
                 }
 
     rtdb_map = await read_rtdb_live_buses()

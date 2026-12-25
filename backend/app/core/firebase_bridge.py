@@ -509,6 +509,57 @@ async def firestore_upsert_document(
     return False
 
 
+async def firestore_merge_fields(
+    collection: str,
+    doc_id: str,
+    data: dict[str, Any],
+) -> bool:
+    """
+    Merge only the supplied top-level fields into `collection/{doc_id}` via
+    Firestore REST `updateMask.fieldPaths` without clobbering unrelated fields
+    such as `stop_timeline` or `encoded_polyline`.
+    """
+    if not collection or not doc_id or not data:
+        return False
+    sa = _load_service_account()
+    access_token = await _get_google_access_token()
+    if not sa or not access_token:
+        return False
+    project_id = _get_project_id(sa)
+    if not project_id:
+        return False
+
+    doc_url = (
+        f"https://firestore.googleapis.com/v1/projects/{project_id}"
+        f"/databases/(default)/documents/{collection}/{doc_id}"
+    )
+    fields = {str(k): _to_fs_value(v) for k, v in data.items()}
+    params = [("updateMask.fieldPaths", str(k)) for k in data.keys()]
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            res = await client.patch(
+                doc_url,
+                params=params,
+                json={"fields": fields},
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+            )
+            if 200 <= res.status_code < 300:
+                return True
+            logger.warning(
+                "Firestore merge error (%s/%s %s): %s",
+                collection,
+                doc_id,
+                res.status_code,
+                res.text[:250],
+            )
+    except Exception as exc:
+        logger.warning("Firestore merge exception (%s/%s): %s", collection, doc_id, exc)
+    return False
+
+
 async def firestore_commit_writes(
     upserts: list[tuple[str, str, dict[str, Any]]] | None = None,
     deletes: list[tuple[str, str]] | None = None,
