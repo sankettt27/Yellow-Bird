@@ -1,6 +1,6 @@
 {
-  "name": "YellowBird",
-  "short_name": "YellowBird",
+  "name": "SKH Transit",
+  "short_name": "SKH Transit",
   "description": "Real-Time School Bus Tracking",
   "start_url": "/parent",
   "display": "standalone",

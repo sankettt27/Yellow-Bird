@@ -87,7 +87,8 @@ def _build_rider_view_doc(
     now_ms: int,
 ) -> dict[str, Any]:
     bus = bus_by_id.get(profile.assigned_bus_id) if profile and profile.assigned_bus_id else None
-    route = bus.assigned_route if bus else None
+    explicit_route = getattr(profile, "assigned_route", None) if profile else None
+    route = explicit_route or (bus.assigned_route if bus else None)
     stop = profile.pickup_stop if profile else None
 
     doc: dict[str, Any] = {
@@ -105,11 +106,13 @@ def _build_rider_view_doc(
         if bus is not None:
             doc["assigned_bus_id"] = bus.id
             doc["assigned_bus_number"] = bus.bus_number
-            if route is not None:
-                doc["assigned_route_id"] = route.id
-                doc["assigned_route_name"] = route.name
         elif profile.assigned_bus_id:
             doc["assigned_bus_id"] = profile.assigned_bus_id
+        if route is not None:
+            doc["assigned_route_id"] = route.id
+            doc["assigned_route_name"] = route.name
+        elif getattr(profile, "assigned_route_id", None):
+            doc["assigned_route_id"] = profile.assigned_route_id
         if stop is not None:
             doc["pickup_stop_id"] = stop.id
             doc["pickup_stop_name"] = stop.name
@@ -161,13 +164,17 @@ async def sync_all_to_firebase(
             select(Student).options(
                 selectinload(Student.pickup_stop),
                 selectinload(Student.drop_stop),
+                selectinload(Student.assigned_route),
                 selectinload(Student.school),
             )
         )
     ).scalars().all()
     staff_members = (
         await db.execute(
-            select(Staff).options(selectinload(Staff.pickup_stop))
+            select(Staff).options(
+                selectinload(Staff.pickup_stop),
+                selectinload(Staff.assigned_route),
+            )
         )
     ).scalars().all()
     completed_trips = (
@@ -756,13 +763,23 @@ async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str
         if user.role == UserRole.STUDENT:
             profile = (
                 await db.execute(
-                    select(Student).options(selectinload(Student.pickup_stop)).where(Student.user_id == user.id)
+                    select(Student)
+                    .options(
+                        selectinload(Student.pickup_stop),
+                        selectinload(Student.assigned_route),
+                    )
+                    .where(Student.user_id == user.id)
                 )
             ).scalar_one_or_none()
         else:
             profile = (
                 await db.execute(
-                    select(Staff).options(selectinload(Staff.pickup_stop)).where(Staff.user_id == user.id)
+                    select(Staff)
+                    .options(
+                        selectinload(Staff.pickup_stop),
+                        selectinload(Staff.assigned_route),
+                    )
+                    .where(Staff.user_id == user.id)
                 )
             ).scalar_one_or_none()
 

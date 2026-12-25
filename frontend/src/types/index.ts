@@ -72,6 +72,7 @@ export interface Student {
   pickup_stop_id: string | null;
   drop_stop_id: string | null;
   assigned_bus_id: string | null;
+  assigned_route_id?: string | null;
   email?: string | null;
   is_active?: boolean;
   created_at: string;
@@ -84,6 +85,7 @@ export interface Staff {
   full_name: string;
   pickup_stop_id: string | null;
   assigned_bus_id: string | null;
+  assigned_route_id?: string | null;
   email?: string | null;
   is_active?: boolean;
   created_at: string;

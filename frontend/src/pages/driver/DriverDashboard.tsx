@@ -535,7 +535,7 @@ export function DriverDashboard() {
                   </button>
                 </div>
                 <p className="text-[#6E6A5F] leading-relaxed">
-                  YellowBird was closed or force-stopped while your trip was active. Reopening the app has resumed background tracking. Keep the trip notification active and avoid force-stopping Android apps during a route.
+                  SKH Transit was closed or force-stopped while your trip was active. Reopening the app has resumed background tracking. Keep the trip notification active and avoid force-stopping Android apps during a route.
                 </p>
               </div>
             )}
@@ -587,7 +587,7 @@ export function DriverDashboard() {
                         Disable Battery Optimization
                       </p>
                       <p className="text-[11px] text-[#817A6D] mt-0.5">
-                        Set YellowBird battery usage to Unrestricted so Android does not pause GPS.
+                        Set SKH Transit battery usage to Unrestricted so Android does not pause GPS.
                       </p>
                     </div>
                     <button
@@ -635,7 +635,7 @@ export function DriverDashboard() {
                   Testing via plain HTTP on mobile (<code className="bg-amber-100 dark:bg-amber-800/40 px-1 py-0.5 rounded font-mono text-[11px]">{window.location.host}</code>). Mobile Chrome restricts GPS on non-HTTPS networks.
                 </p>
                 <p className="font-medium text-amber-700 dark:text-amber-300">
-                  For full native GPS functionality, use the <strong>YellowBird Android APK</strong> or configure Chrome's insecure origin flag.
+                  For full native GPS functionality, use the <strong>SKH Transit Android APK</strong> or configure Chrome's insecure origin flag.
                 </p>
               </div>
             )}
@@ -681,7 +681,7 @@ export function DriverDashboard() {
                   <Radio className={`w-4 h-4 shrink-0 ${bgServiceActive || !isNativeAndroid() ? 'text-green-600' : 'text-[#D97706]'}`} />
                   <span className="truncate font-semibold">
                     {bgServiceActive
-                      ? 'Background Service Active ("YellowBird – Bus Tracking Active")'
+                      ? 'Background Service Active ("SKH Transit – Bus Tracking Active")'
                       : isNativeAndroid()
                         ? 'Background Service Starting…'
                         : 'Live Tracking Active'}

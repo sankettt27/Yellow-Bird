@@ -239,7 +239,7 @@ export function RegisterSchoolPage() {
         await signOutFirebase();
         await signInFirebaseWithBridgeToken(firebase_token);
       }
-      toast.success(`Welcome to YellowBird, ${user.full_name}! School registered.`);
+      toast.success(`Welcome to SKH Transit, ${user.full_name}! School registered.`);
 
       // Direct them to the initial setup wizard to set address & coordinates
       navigate('/admin/setup', { replace: true });
@@ -261,11 +261,11 @@ export function RegisterSchoolPage() {
         <div className="relative z-10">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-[#FFF9ED] flex items-center justify-center shadow-lg border border-white/40 overflow-hidden p-1.5">
-              <img src="/bus-icon-192.png" alt="YellowBird" className="w-full h-full object-contain" />
+              <img src="/bus-icon-192.png" alt="SKH Transit" className="w-full h-full object-contain" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-white tracking-tight">YellowBird</h1>
-              <p className="text-xs text-amber-100 font-medium tracking-wide uppercase">Admin Onboarding</p>
+              <h1 className="text-2xl font-bold text-white tracking-tight">SKH Transit</h1>
+              <p className="text-xs text-amber-100 font-medium tracking-wide uppercase">Admin Onboarding • Powered by YellowBird</p>
             </div>
           </div>
         </div>
@@ -311,8 +311,8 @@ export function RegisterSchoolPage() {
           {/* Top Mobile Brand Header */}
           <div className="lg:hidden flex items-center justify-between mb-8">
             <div className="flex items-center gap-2.5">
-              <img src="/bus-icon-192.png" alt="YellowBird" className="w-8 h-8 object-contain" />
-              <span className="font-bold text-xl text-gray-900 dark:text-white">YellowBird</span>
+              <img src="/bus-icon-192.png" alt="SKH Transit" className="w-8 h-8 object-contain" />
+              <span className="font-bold text-xl text-gray-900 dark:text-white">SKH Transit</span>
             </div>
             <button
               type="button"

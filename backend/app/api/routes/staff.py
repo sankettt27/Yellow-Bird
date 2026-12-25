@@ -98,6 +98,7 @@ async def create_staff(
         user_id=user.id,
         full_name=data.full_name.strip(),
         assigned_bus_id=data.assigned_bus_id,
+        assigned_route_id=data.assigned_route_id,
         pickup_stop_id=data.pickup_stop_id,
     )
     db.add(staff)
@@ -146,12 +147,13 @@ async def upload_staff(
         school_id=current_user.school_id,
         role=UserRole.STAFF,
         include_class=False,
-        create_profile_fn=lambda *, user, full_name, class_name, assigned_bus_id, pickup_stop_id: db.add(
+        create_profile_fn=lambda *, user, full_name, class_name, assigned_bus_id, assigned_route_id=None, pickup_stop_id=None: db.add(
             Staff(
                 school_id=user.school_id,
                 user_id=user.id,
                 full_name=full_name,
                 assigned_bus_id=assigned_bus_id,
+                assigned_route_id=assigned_route_id,
                 pickup_stop_id=pickup_stop_id,
             )
         ),

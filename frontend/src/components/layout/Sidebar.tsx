@@ -55,7 +55,7 @@ export function Sidebar() {
       {/* Brand */}
       <div className="flex items-center gap-3 px-4 h-16 border-b border-gray-800">
         <div className="w-9 h-9 rounded-xl bg-[#FFF9ED] flex items-center justify-center flex-shrink-0 overflow-hidden p-1">
-          <img src="/bus-icon-192.png" alt="YellowBird" className="w-full h-full object-contain" />
+          <img src="/bus-icon-192.png" alt="SKH Transit" className="w-full h-full object-contain" />
         </div>
         <AnimatePresence>
           {!collapsed && (
@@ -65,8 +65,8 @@ export function Sidebar() {
               exit={{ opacity: 0, width: 0 }}
               className="overflow-hidden whitespace-nowrap"
             >
-              <h1 className="text-sm font-bold text-white leading-tight">YellowBird</h1>
-              <p className="text-[10px] text-gray-500 font-medium">Management System</p>
+              <h1 className="text-sm font-bold text-white leading-tight">SKH Transit</h1>
+              <p className="text-[10px] text-gray-500 font-medium">Powered by YellowBird</p>
             </motion.div>
           )}
         </AnimatePresence>

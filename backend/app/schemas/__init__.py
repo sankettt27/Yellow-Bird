@@ -236,6 +236,7 @@ class StudentCreate(StudentBase):
     pickup_stop_id: str | None = None
     drop_stop_id: str | None = None
     assigned_bus_id: str | None = None
+    assigned_route_id: str | None = None
     email: str | None = None
     password: str | None = None
 
@@ -249,6 +250,7 @@ class StudentUpdate(BaseModel):
     pickup_stop_id: str | None = None
     drop_stop_id: str | None = None
     assigned_bus_id: str | None = None
+    assigned_route_id: str | None = None
     email: str | None = None
     password: str | None = None
 
@@ -261,6 +263,7 @@ class StudentResponse(StudentBase):
     pickup_stop_id: str | None
     drop_stop_id: str | None
     assigned_bus_id: str | None
+    assigned_route_id: str | None = None
     email: str | None = None
     is_active: bool = True
     created_at: datetime
@@ -274,6 +277,7 @@ class StaffCreate(BaseModel):
     school_id: str | None = None
     pickup_stop_id: str | None = None
     assigned_bus_id: str | None = None
+    assigned_route_id: str | None = None
     email: str
     password: str = Field(..., min_length=6)
 
@@ -282,6 +286,7 @@ class StaffUpdate(BaseModel):
     full_name: str | None = None
     pickup_stop_id: str | None = None
     assigned_bus_id: str | None = None
+    assigned_route_id: str | None = None
     email: str | None = None
     password: str | None = None
 
@@ -293,6 +298,7 @@ class StaffResponse(BaseModel):
     full_name: str
     pickup_stop_id: str | None
     assigned_bus_id: str | None
+    assigned_route_id: str | None = None
     email: str | None = None
     is_active: bool = True
     created_at: datetime

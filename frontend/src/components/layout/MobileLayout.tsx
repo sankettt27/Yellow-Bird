@@ -91,11 +91,11 @@ export function MobileLayout() {
         <div className="mx-auto flex h-[68px] max-w-3xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <div className="yb-brand-mark bg-[#FFF9ED]" aria-hidden="true">
-              <img src="/bus-icon-192.png" alt="YellowBird" className="h-7 w-7 object-contain" />
+              <img src="/bus-icon-192.png" alt="SKH Transit" className="h-7 w-7 object-contain" />
             </div>
             <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#88764f]">
-                YellowBird
+                SKH Transit
               </p>
               <h1 className="truncate text-[15px] font-bold leading-tight text-[#35433B]">
                 {isDriver ? 'Driver workspace' : 'Family workspace'}

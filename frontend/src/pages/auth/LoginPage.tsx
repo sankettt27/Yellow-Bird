@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Eye, EyeOff, AlertCircle, ArrowRight, MapPin, Bell, Users, Shield, Smartphone } from 'lucide-react';
+import { Eye, EyeOff, AlertCircle, ArrowRight, MapPin, Bell, Users, Shield, Smartphone, User as UserIcon, Lock } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -56,7 +56,7 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
         if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
           navigate('/admin/dashboard', { replace: true });
         } else {
-          setRoleError('This portal is for Administrators only. Please use the YellowBird App.');
+          setRoleError('This portal is for Administrators only. Please use the SKH Transit App.');
           logout();
         }
       } else {
@@ -86,6 +86,181 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
     { icon: Users, label: 'Driver Portal' },
     { icon: Shield, label: 'Route Management' },
   ];
+
+  if (appMode === 'mobile') {
+    return (
+      <div
+        className="yb-login-mobile min-h-screen w-full flex flex-col justify-between bg-white relative overflow-x-hidden"
+        style={{ minHeight: '100dvh' }}
+      >
+        {/* Main centered content */}
+        <div
+          className="flex-1 flex flex-col items-center justify-center w-full px-7 pt-8 pb-6 z-10"
+          style={{ paddingTop: 'max(2.25rem, env(safe-area-inset-top, 0px) + 1rem)' }}
+        >
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45 }}
+            className="w-full max-w-[360px] flex flex-col items-center"
+          >
+            {/* Sapkal College Crest + Centered YellowBird Wordmark */}
+            <div className="flex flex-col items-center mb-9">
+              <img
+                src="/college-logo.png"
+                alt="Late G. N. Sapkal College of Engineering"
+                className="w-[138px] h-[138px] object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.06)]"
+              />
+
+              <div className="mt-4 flex flex-col items-center">
+                <div className="text-[30px] leading-none font-extrabold italic tracking-tight text-center">
+                  <span className="text-[#22252A]">SKH </span>
+                  <span className="text-[#F5B71A]">Transit</span>
+                </div>
+                <svg
+                  viewBox="0 0 180 14"
+                  className="w-40 h-3 mt-1.5 overflow-visible"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M6 10.5C58 2 122 2 174 10.5"
+                    stroke="#F5B71A"
+                    strokeWidth="3.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <p className="text-[11px] font-semibold text-[#6B7280] mt-1">
+                  Powered by YellowBird
+                </p>
+              </div>
+            </div>
+
+            {/* Auth / Role Error Alerts */}
+            {(roleError || error) && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="w-full flex items-start gap-2.5 px-4 py-3 rounded-2xl bg-red-50 border border-red-200 mb-4"
+              >
+                <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0 mt-0.5" />
+                <p className="text-xs font-medium text-red-600 leading-relaxed">
+                  {roleError || error}
+                </p>
+              </motion.div>
+            )}
+
+            {/* Pill Login Form */}
+            <form onSubmit={handleSubmit(onSubmit)} className="w-full space-y-4" noValidate>
+              {/* Email Address Pill */}
+              <div>
+                <div className="relative flex items-center h-[54px] rounded-full bg-white border border-[#ECE8DF] shadow-[0_4px_16px_rgba(0,0,0,0.06)] focus-within:border-[#F5B71A] focus-within:ring-2 focus-within:ring-[#F5B71A]/20 transition-all overflow-hidden">
+                  <span
+                    className="w-[5px] h-8 rounded-r-full bg-[#F5B71A] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <UserIcon className="w-[19px] h-[19px] text-[#353942] stroke-[1.8] ml-3.5 shrink-0" />
+                  <input
+                    type="email"
+                    {...register('email')}
+                    className="w-full h-full bg-transparent px-3.5 pr-5 text-[15px] text-[#22252A] placeholder:text-[#4F545E] outline-none"
+                    placeholder="Email Address"
+                    autoComplete="email"
+                    inputMode="email"
+                  />
+                </div>
+                {errors.email && (
+                  <p className="mt-1.5 pl-5 text-xs text-red-500 flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    {errors.email.message}
+                  </p>
+                )}
+              </div>
+
+              {/* Password Pill */}
+              <div>
+                <div className="relative flex items-center h-[54px] rounded-full bg-white border border-[#ECE8DF] shadow-[0_4px_16px_rgba(0,0,0,0.06)] focus-within:border-[#F5B71A] focus-within:ring-2 focus-within:ring-[#F5B71A]/20 transition-all overflow-hidden">
+                  <span
+                    className="w-[5px] h-8 rounded-r-full bg-[#F5B71A] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <Lock className="w-[19px] h-[19px] text-[#353942] stroke-[1.8] ml-3.5 shrink-0" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    {...register('password')}
+                    className="w-full h-full bg-transparent px-3.5 pr-12 text-[15px] text-[#22252A] placeholder:text-[#4F545E] outline-none"
+                    placeholder="Password"
+                    autoComplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-[#353942] hover:bg-stone-100 transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="w-[19px] h-[19px]" /> : <Eye className="w-[19px] h-[19px]" />}
+                  </button>
+                </div>
+                {errors.password && (
+                  <p className="mt-1.5 pl-5 text-xs text-red-500 flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    {errors.password.message}
+                  </p>
+                )}
+              </div>
+
+              {/* Forgot Password Link */}
+              <div className="flex justify-end pt-0.5 pb-1">
+                <button
+                  type="button"
+                  onClick={() => navigate('/forgot-password')}
+                  className="text-[13.5px] font-medium text-[#B84A24] hover:text-[#983918] active:opacity-75 transition-colors"
+                >
+                  Forgot Password?
+                </button>
+              </div>
+
+              {/* Primary Login CTA Button */}
+              <motion.button
+                type="submit"
+                disabled={isLoading}
+                whileTap={{ scale: 0.985 }}
+                className="w-full h-[54px] rounded-full bg-[#B84A24] hover:bg-[#A63F1C] text-white font-semibold text-[16.5px] shadow-[0_8px_20px_rgba(184,74,36,0.28)] flex items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isLoading ? (
+                  <div className="w-5 h-5 border-2 border-white/35 border-t-white rounded-full animate-spin" />
+                ) : (
+                  <>
+                    <span>Login</span>
+                    <ArrowRight className="w-[18px] h-[18px] stroke-[2.2]" />
+                  </>
+                )}
+              </motion.button>
+            </form>
+          </motion.div>
+        </div>
+
+        {/* Bottom Layered Cream + Golden Yellow Wave */}
+        <div className="w-full shrink-0 pointer-events-none select-none leading-none">
+          <svg
+            viewBox="0 0 1440 210"
+            className="block w-full h-[84px] sm:h-[110px]"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M0,45 C310,135 580,155 880,95 C1120,48 1310,20 1440,58 L1440,210 L0,210 Z"
+              fill="#FDF0D1"
+            />
+            <path
+              d="M0,210 L0,185 C340,215 620,170 900,115 C1140,68 1320,58 1440,88 L1440,210 Z"
+              fill="#F7B718"
+            />
+          </svg>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="yb-login min-h-screen flex flex-col lg:flex-row overflow-auto" style={{ minHeight: '100dvh' }}>
@@ -128,11 +303,11 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
             {/* Logo */}
             <div className="flex items-center gap-3 mb-10">
               <div className="w-14 h-14 rounded-2xl bg-[#FFF9ED] flex items-center justify-center shadow-lg border border-white/60 overflow-hidden p-1.5">
-                <img src="/bus-icon-192.png" alt="YellowBird" className="w-full h-full object-contain" />
+                <img src="/bus-icon-192.png" alt="SKH Transit" className="w-full h-full object-contain" />
               </div>
               <div>
-                <span className="text-2xl font-bold tracking-tight">YellowBird</span>
-                <p className="text-xs text-[#35433B]/65 font-medium">School Transport System</p>
+                <span className="text-2xl font-bold tracking-tight">SKH Transit</span>
+                <p className="text-xs text-[#35433B]/65 font-medium">Powered by YellowBird</p>
               </div>
             </div>
 
@@ -195,11 +370,11 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
             {/* Logo row */}
             <div className="flex items-center gap-3 mb-4">
               <div className="w-11 h-11 rounded-xl bg-[#FFF9ED] flex items-center justify-center shadow-lg border border-white/50 overflow-hidden p-1">
-                <img src="/bus-icon-192.png" alt="YellowBird" className="w-full h-full object-contain" />
+                <img src="/bus-icon-192.png" alt="SKH Transit" className="w-full h-full object-contain" />
               </div>
               <div>
-                <span className="text-xl font-bold tracking-tight">YellowBird</span>
-                <p className="text-[10px] text-[#35433B]/65 font-medium leading-tight">School Transport System</p>
+                <span className="text-xl font-bold tracking-tight">SKH Transit</span>
+                <p className="text-[10px] text-[#35433B]/65 font-medium leading-tight">Powered by YellowBird</p>
               </div>
             </div>
 
@@ -351,7 +526,7 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
             </motion.button>
           </form>
 
-          {appMode !== 'mobile' && (<>{/* New School Registration Link */}
+          {/* New School Registration Link */}
           <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800 text-center">
             <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400">
               New School Institution?{' '}
@@ -364,9 +539,8 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
               </button>
             </p>
           </div>
-          </>)}
 
-          {appMode !== 'mobile' && (<>{/* Download Mobile App Link */}
+          {/* Download Mobile App Link */}
           <div className="mt-3 text-center">
             <a
               href="/download"
@@ -376,9 +550,8 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
               Download Android App (.apk) →
             </a>
           </div>
-          </>)}
 
-          {appMode !== 'mobile' && (<>{/* Quick Admin Portal Link */}
+          {/* Quick Admin Portal Link */}
           {appMode !== 'admin' && (
             <div className="mt-4 text-center">
               <a
@@ -390,10 +563,8 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
               </a>
             </div>
           )}
-          </>)}
 
-          {appMode !== 'mobile' && (
-          /* Demo Credentials */
+          {/* Demo Credentials */}
           <div className="mt-6 p-4 rounded-xl bg-gradient-to-br from-gray-50 to-gray-100/50 dark:from-gray-800/60 dark:to-gray-800/30 border border-gray-200 dark:border-gray-700/50">
             <div className="flex items-center justify-between mb-3">
               <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -423,8 +594,6 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
               </div>
             </div>
           </div>
-
-          )}
 
           {/* Bottom safe area spacer for mobile */}
           <div className="h-6 lg:h-0" style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }} />

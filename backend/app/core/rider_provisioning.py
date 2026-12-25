@@ -12,10 +12,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
-from app.core.tenant_db import check_email_exists_globally
 from app.models.bus import Bus
 from app.models.enums import UserRole
-from app.models.route import BusStop
+from app.models.route import BusStop, Route
 from app.models.user import User
 
 
@@ -75,7 +74,7 @@ async def create_rider_user(
     existing = (
         await db.execute(select(User).where(User.email.ilike(clean_email)))
     ).scalar_one_or_none()
-    if existing or await check_email_exists_globally(clean_email):
+    if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A user with this email already exists",
@@ -162,14 +161,14 @@ def build_rider_template_bytes(*, include_class: bool) -> bytes:
     ws.title = "Students" if include_class else "Staff"
 
     headers = (
-        ["Full Name", "Class", "Assigned Bus", "Assigned Bus Stop", "Email", "Password"]
+        ["Full Name", "Class", "Assigned Bus", "Assigned Bus Route", "Email", "Password"]
         if include_class
-        else ["Full Name", "Assigned Bus", "Assigned Bus Stop", "Email", "Password"]
+        else ["Full Name", "Assigned Bus", "Assigned Bus Route", "Email", "Password"]
     )
     sample = (
-        ["Aarav Sharma", "Grade 8", "BUS-01", "Main Gate", "aarav@school.edu.in", "Student@123"]
+        ["Aarav Sharma", "Grade 8", "BUS-01", "Route 1", "aarav@school.edu.in", "Student@123"]
         if include_class
-        else ["Priya Kulkarni", "BUS-01", "Main Gate", "priya.staff@school.edu.in", "Staff@123"]
+        else ["Priya Kulkarni", "BUS-01", "Route 1", "priya.staff@school.edu.in", "Staff@123"]
     )
 
     ws.append(headers)
@@ -207,6 +206,7 @@ async def parse_and_import_rider_workbook(
     name_col = find_col(("full name", "student name", "staff name", "name"))
     class_col = find_col(("class", "class name", "grade")) if include_class else None
     bus_col = find_col(("assigned bus", "bus", "bus number", "bus no"))
+    route_col = find_col(("assigned bus route", "bus route", "assigned route", "route", "route name"))
     stop_col = find_col(("assigned bus stop", "bus stop", "stop", "stop name", "pickup stop"))
     email_col = find_col(("email", "mail", "login email", "email id"))
     password_col = find_col(("password", "pass"))
@@ -242,6 +242,15 @@ async def parse_and_import_rider_workbook(
             stop_lookup[st.name.strip().lower()] = st.id
             stop_lookup[_norm_lookup(st.name)] = st.id
 
+    routes = (
+        await db.execute(select(Route).where(Route.school_id == school_id))
+    ).scalars().all()
+    route_lookup: dict[str, str] = {}
+    for rt in routes:
+        if rt.name:
+            route_lookup[rt.name.strip().lower()] = rt.id
+            route_lookup[_norm_lookup(rt.name)] = rt.id
+
     existing_emails = {
         row[0].strip().lower()
         for row in (await db.execute(select(User.email))).all()
@@ -266,6 +275,7 @@ async def parse_and_import_rider_workbook(
         full_name = val(name_col)
         class_name = val(class_col) or None
         bus_raw = val(bus_col)
+        route_raw = val(route_col)
         stop_raw = val(stop_col)
         email = normalize_email(val(email_col))
         password = val(password_col)
@@ -296,6 +306,12 @@ async def parse_and_import_rider_workbook(
             if not assigned_bus_id:
                 warnings.append(f"Row {row_idx} ({full_name}): Bus '{bus_raw}' not found — left unassigned")
 
+        assigned_route_id = None
+        if route_raw:
+            assigned_route_id = route_lookup.get(route_raw.lower()) or route_lookup.get(_norm_lookup(route_raw))
+            if not assigned_route_id:
+                warnings.append(f"Row {row_idx} ({full_name}): Route '{route_raw}' not found — left unassigned")
+
         pickup_stop_id = None
         if stop_raw:
             pickup_stop_id = stop_lookup.get(stop_raw.lower()) or stop_lookup.get(_norm_lookup(stop_raw))
@@ -319,6 +335,7 @@ async def parse_and_import_rider_workbook(
                     full_name=full_name,
                     class_name=class_name,
                     assigned_bus_id=assigned_bus_id,
+                    assigned_route_id=assigned_route_id,
                     pickup_stop_id=pickup_stop_id,
                 )
                 await db.flush()

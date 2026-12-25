@@ -5,17 +5,20 @@ plus REST endpoints for trip management.
 
 from datetime import datetime, timezone
 from typing import Optional
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, desc, func, select
+from sqlalchemy import and_, delete, desc, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.tenant_db import open_tenant_session, resolve_tenant_for_user_id
 from app.core.security import decode_access_token
 from app.core.firebase_bridge import (
+    firestore_commit_writes,
     firestore_list_collection,
+    is_firebase_configured,
     read_rtdb_live_buses,
     send_fcm_push,
     sync_bus_status_to_firestore,
@@ -27,8 +30,10 @@ from app.schemas import TripCreate, TripResponse, LocationUpdate, PaginatedRespo
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.student import Student
+from app.models.staff import Staff
 from app.models.parent import Parent
-from app.models.route import RouteProgress, RouteStop
+from app.models.route import Route, RouteProgress, RouteStop
+from app.core.route_locks import find_active_route_conflict
 from app.core.routing import haversine_distance
 from app.websockets.manager import manager
 from app.models.notification import Notification
@@ -77,6 +82,173 @@ async def _dispatch_parent_push(
     if stale:
         await db.execute(delete(DeviceToken).where(DeviceToken.fcm_token.in_(stale)))
         await db.commit()
+
+
+async def _emit_rider_trip_alerts(
+    db: AsyncSession,
+    bus: Bus,
+    trip_id: str | None,
+    notif_type: NotificationType,
+    title: str,
+    message: str,
+    stop_filter_name: str | None = None,
+    route_id: str | None = None,
+    route_name: str | None = None,
+) -> None:
+    """Create PostgreSQL + Firestore `notifications` + FCM push alerts for Students, Staff, and Parents."""
+    effective_route_id = route_id or bus.assigned_route_id
+    resolved_route_name = route_name
+    if effective_route_id and not resolved_route_name:
+        route_obj = await db.get(Route, effective_route_id)
+        if route_obj:
+            resolved_route_name = route_obj.name
+
+    if effective_route_id:
+        stu_filter = or_(
+            Student.assigned_route_id == effective_route_id,
+            and_(
+                Student.assigned_bus_id == bus.id,
+                Student.assigned_route_id.is_(None),
+            ),
+        )
+        staff_filter = or_(
+            Staff.assigned_route_id == effective_route_id,
+            and_(
+                Staff.assigned_bus_id == bus.id,
+                Staff.assigned_route_id.is_(None),
+            ),
+        )
+    else:
+        stu_filter = Student.assigned_bus_id == bus.id
+        staff_filter = Staff.assigned_bus_id == bus.id
+
+    stu_rows = (
+        await db.execute(
+            select(Student)
+            .where(stu_filter)
+            .options(
+                selectinload(Student.parent),
+                selectinload(Student.pickup_stop),
+                selectinload(Student.drop_stop),
+            )
+        )
+    ).scalars().all()
+    staff_rows = (
+        await db.execute(
+            select(Staff)
+            .where(staff_filter)
+            .options(selectinload(Staff.pickup_stop))
+        )
+    ).scalars().all()
+
+    normalized_stop = stop_filter_name.strip().lower() if stop_filter_name else None
+    recipient_ids: set[str] = set()
+
+    for st in stu_rows:
+        if normalized_stop is not None:
+            p_name = st.pickup_stop.name.strip().lower() if st.pickup_stop and st.pickup_stop.name else ""
+            d_name = st.drop_stop.name.strip().lower() if st.drop_stop and st.drop_stop.name else ""
+            if normalized_stop not in (p_name, d_name):
+                continue
+        if st.user_id:
+            recipient_ids.add(st.user_id)
+        if st.parent and st.parent.user_id:
+            recipient_ids.add(st.parent.user_id)
+
+    for sf in staff_rows:
+        if normalized_stop is not None:
+            s_name = sf.pickup_stop.name.strip().lower() if sf.pickup_stop and sf.pickup_stop.name else ""
+            if s_name != normalized_stop:
+                continue
+        if sf.user_id:
+            recipient_ids.add(sf.user_id)
+
+    if not recipient_ids:
+        return
+
+    active_users = (
+        await db.execute(
+            select(User.id).where(User.id.in_(recipient_ids), User.is_active.is_(True))
+        )
+    ).scalars().all()
+    if not active_users:
+        return
+
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    now_ms = int(now_dt.timestamp() * 1000)
+
+    created_notifs: list[Notification] = []
+    fs_upserts: list[tuple[str, str, dict[str, object]]] = []
+    push_user_ids: list[str] = []
+
+    for uid in active_users:
+        if trip_id:
+            dup_query = select(Notification.id).where(
+                Notification.user_id == uid,
+                Notification.trip_id == trip_id,
+                Notification.type == notif_type,
+            )
+            if notif_type == NotificationType.BUS_NEAR_STOP:
+                dup_query = dup_query.where(Notification.title == title)
+            if (await db.execute(dup_query)).scalar_one_or_none():
+                continue
+
+        nid = str(uuid.uuid4())
+        notif = Notification(
+            id=nid,
+            school_id=bus.school_id,
+            user_id=uid,
+            trip_id=trip_id,
+            title=title,
+            message=message,
+            type=notif_type,
+            is_read=False,
+        )
+        db.add(notif)
+        created_notifs.append(notif)
+        push_user_ids.append(uid)
+        fs_upserts.append((
+            "notifications",
+            nid,
+            {
+                "id": nid,
+                "user_id": uid,
+                "school_id": bus.school_id,
+                "bus_id": bus.id,
+                "route_id": effective_route_id,
+                "route_name": resolved_route_name,
+                "trip_id": trip_id,
+                "title": title,
+                "message": message,
+                "type": notif_type.value,
+                "is_read": False,
+                "created_at": now_iso,
+                "created_at_ms": now_ms,
+            },
+        ))
+
+    if not created_notifs:
+        return
+
+    await db.commit()
+    if is_firebase_configured() and fs_upserts:
+        try:
+            await firestore_commit_writes(upserts=fs_upserts)
+        except Exception:
+            pass
+    try:
+        await _dispatch_parent_push(
+            db=db,
+            user_ids=push_user_ids,
+            title=title,
+            body=message,
+            event_type=notif_type.value.upper(),
+            bus_id=bus.id,
+            trip_id=trip_id or "",
+        )
+    except Exception:
+        pass
 
 
 # ─── REST: Trip Lifecycle ────────────────────────────────────
@@ -133,11 +305,30 @@ async def start_trip(
             await db.flush()
     # ──────────────────────────────────────────────────────────────────────
 
+    effective_route_id = data.route_id or bus.assigned_route_id
+    if data.route_id:
+        route_obj = await db.get(Route, data.route_id)
+        if not route_obj or not route_obj.is_active or route_obj.school_id != bus.school_id:
+            raise HTTPException(400, "Selected route is unavailable or inactive")
+    if effective_route_id:
+        conflict = await find_active_route_conflict(
+            db,
+            route_id=effective_route_id,
+            driver_id=driver.id,
+            user_id=driver.user_id,
+        )
+        if conflict:
+            raise HTTPException(
+                409,
+                f"This route is already on an active trip with another driver ({conflict})",
+            )
+        bus.assigned_route_id = effective_route_id
+
     # Create trip
     trip = Trip(
         bus_id=data.bus_id,
         driver_id=data.driver_id,
-        route_id=bus.assigned_route_id,
+        route_id=effective_route_id,
         trip_type=data.trip_type,
         status=TripStatus.IN_PROGRESS,
         started_at=datetime.now(timezone.utc),
@@ -149,10 +340,10 @@ async def start_trip(
     driver.status = DriverStatus.ON_TRIP
 
     # Initialize Route Progress if bus has an assigned route
-    if bus and bus.assigned_route_id:
+    if effective_route_id:
         progress = RouteProgress(
             trip_id=trip.id,
-            route_id=bus.assigned_route_id,
+            route_id=effective_route_id,
             current_stop_index=0,
             completed_stops=[],
             status="in_progress"
@@ -205,6 +396,25 @@ async def start_trip(
     )
 
     await db.commit()
+    started_route_name: str | None = None
+    if effective_route_id:
+        r_obj = await db.get(Route, effective_route_id)
+        if r_obj:
+            started_route_name = r_obj.name
+    await _emit_rider_trip_alerts(
+        db=db,
+        bus=bus,
+        trip_id=trip.id,
+        notif_type=NotificationType.TRIP_STARTED,
+        title=f"Bus {bus.bus_number} started",
+        message=(
+            f"Driver {current_user.full_name or 'assigned'} has started the trip on {started_route_name}."
+            if started_route_name
+            else f"Driver {current_user.full_name or 'assigned'} has started the trip."
+        ),
+        route_id=effective_route_id,
+        route_name=started_route_name,
+    )
     await sync_bus_status_to_firestore(
         bus_id=data.bus_id,
         status="in_progress",
@@ -297,6 +507,16 @@ async def end_trip(
     )
 
     await db.commit()
+    if bus:
+        await _emit_rider_trip_alerts(
+            db=db,
+            bus=bus,
+            trip_id=trip.id,
+            notif_type=NotificationType.TRIP_ENDED,
+            title=f"Bus {bus.bus_number} trip completed",
+            message="The bus trip has ended.",
+            route_id=trip.route_id or bus.assigned_route_id,
+        )
     await sync_bus_status_to_firestore(
         bus_id=trip.bus_id,
         status="completed",
@@ -388,6 +608,7 @@ class LiveTelemetrySyncPayload(BaseModel):
     status: str | None = None
     gps_status: str | None = None
     service_state: str | None = None
+    route_id: str | None = None
     route_name: str | None = None
     direction: str | None = None
     current_stop_name: str | None = None
@@ -429,6 +650,13 @@ async def sync_live_telemetry(
     if is_ended:
         bus.status = BusStatus.ACTIVE
         bus.current_speed = 0.0
+        pg_trip = None
+        if payload.trip_id and len(payload.trip_id) <= 36:
+            pg_trip = await db.get(Trip, payload.trip_id)
+            if pg_trip and pg_trip.status == TripStatus.IN_PROGRESS:
+                pg_trip.status = TripStatus.COMPLETED
+                pg_trip.ended_at = now_dt
+        ended_route_id = payload.route_id or (pg_trip.route_id if pg_trip else None) or bus.assigned_route_id
         await db.commit()
         manager.clear_location(bus.id)
         await manager.broadcast_event(
@@ -451,6 +679,16 @@ async def sync_live_telemetry(
                 "heartbeat_at_ms": int(now_dt.timestamp() * 1000),
             },
         )
+        await _emit_rider_trip_alerts(
+            db=db,
+            bus=bus,
+            trip_id=payload.trip_id,
+            notif_type=NotificationType.TRIP_ENDED,
+            title=f"Bus {bus.bus_number} trip ended",
+            message=f"{payload.route_name or 'Bus'} trip has been completed.",
+            route_id=ended_route_id,
+            route_name=payload.route_name,
+        )
         return {"ok": True, "status": "completed"}
 
     if has_coords:
@@ -458,6 +696,41 @@ async def sync_live_telemetry(
         bus.current_longitude = payload.longitude
     bus.current_speed = max(0.0, payload.speed)
     bus.status = BusStatus.ON_TRIP
+    effective_route_id = payload.route_id or bus.assigned_route_id
+    if payload.event_type == "TRIP_STARTED" and payload.trip_id and len(payload.trip_id) <= 36:
+        pg_trip = await db.get(Trip, payload.trip_id)
+        if not pg_trip:
+            drv = None
+            if current_user.role == UserRole.DRIVER:
+                drv = (
+                    await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+                ).scalar_one_or_none()
+            if not drv:
+                drv = (
+                    await db.execute(select(Driver).where(Driver.assigned_bus_id == bus.id))
+                ).scalar_one_or_none()
+            if drv:
+                stale_active = (
+                    await db.execute(
+                        select(Trip).where(
+                            Trip.driver_id == drv.id,
+                            Trip.status == TripStatus.IN_PROGRESS,
+                        )
+                    )
+                ).scalars().all()
+                for old_t in stale_active:
+                    old_t.status = TripStatus.COMPLETED
+                    old_t.ended_at = now_dt
+                db.add(
+                    Trip(
+                        id=payload.trip_id,
+                        bus_id=bus.id,
+                        driver_id=drv.id,
+                        route_id=effective_route_id,
+                        status=TripStatus.IN_PROGRESS,
+                        started_at=now_dt,
+                    )
+                )
     await db.commit()
 
     if has_coords:
@@ -493,6 +766,8 @@ async def sync_live_telemetry(
     }
     if payload.trip_id:
         fb_packet["trip_id"] = payload.trip_id
+    if effective_route_id:
+        fb_packet["route_id"] = effective_route_id
     if payload.route_name:
         fb_packet["route_name"] = payload.route_name
     if payload.direction:
@@ -506,6 +781,29 @@ async def sync_live_telemetry(
         fb_packet["longitude"] = payload.longitude
 
     await sync_live_bus_to_firebase(bus.id, fb_packet)
+    if payload.event_type == "TRIP_STARTED":
+        await _emit_rider_trip_alerts(
+            db=db,
+            bus=bus,
+            trip_id=payload.trip_id,
+            notif_type=NotificationType.TRIP_STARTED,
+            title=f"Bus {bus.bus_number} started",
+            message=f"{payload.route_name or 'Your route'} trip has started.",
+            route_id=effective_route_id,
+            route_name=payload.route_name,
+        )
+    elif payload.upcoming_stop_name:
+        await _emit_rider_trip_alerts(
+            db=db,
+            bus=bus,
+            trip_id=payload.trip_id,
+            notif_type=NotificationType.BUS_NEAR_STOP,
+            title=f"Bus {bus.bus_number} approaching {payload.upcoming_stop_name}",
+            message=f"Bus {bus.bus_number} is next heading to {payload.upcoming_stop_name}.",
+            stop_filter_name=payload.upcoming_stop_name,
+            route_id=effective_route_id,
+            route_name=payload.route_name,
+        )
     return {"ok": True, "status": "in_progress"}
 
 

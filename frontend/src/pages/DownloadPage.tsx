@@ -19,7 +19,7 @@ import toast from 'react-hot-toast';
 
 export function DownloadPage() {
   const [copied, setCopied] = useState(false);
-  const downloadUrl = `${window.location.origin}/YellowBird.apk`;
+  const downloadUrl = `${window.location.origin}/SKH%20Transit.apk`;
 
   // Optional: Auto-trigger download if navigated with ?auto=true
   useEffect(() => {
@@ -34,8 +34,8 @@ export function DownloadPage() {
 
   const handleDownload = () => {
     const link = document.createElement('a');
-    link.href = '/YellowBird.apk';
-    link.setAttribute('download', 'YellowBird.apk');
+    link.href = '/SKH%20Transit.apk';
+    link.setAttribute('download', 'SKH Transit.apk');
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -51,7 +51,7 @@ export function DownloadPage() {
 
   const handleWhatsAppShare = () => {
     const message = encodeURIComponent(
-      `🚌 *Download YellowBird School Bus Tracker App*\n\nTrack your child's school bus in real-time, view live driver location, and get instant arrival alerts.\n\n👇 *Download Android APK (Direct Link):*\n${downloadUrl}`
+      `🚌 *Download SKH Transit School Bus Tracker App*\n\nTrack your college bus in real-time, view live driver location, and get instant arrival alerts.\n\n👇 *Download Android APK (Direct Link):*\n${downloadUrl}`
     );
     window.open(`https://api.whatsapp.com/send?text=${message}`, '_blank');
   };
@@ -81,10 +81,10 @@ export function DownloadPage() {
               Official Android Release
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight mt-2 text-gray-950 dark:text-white">
-              Download YellowBird App
+              Download SKH Transit App
             </h1>
             <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 max-w-sm mx-auto mt-1">
-              Real-time GPS tracking for parents and drivers. Zero lag, 60–120 FPS performance.
+              Real-time GPS tracking powered by YellowBird. Zero lag, 60–120 FPS performance.
             </p>
           </motion.div>
         </div>
@@ -99,12 +99,12 @@ export function DownloadPage() {
           {/* App Specs Badge */}
           <div className="flex items-center justify-between pb-4 border-b border-gray-100 dark:border-gray-800 text-xs">
             <div className="flex items-center gap-2">
-              <span className="font-bold text-gray-900 dark:text-white">YellowBird v1.0.0</span>
+              <span className="font-bold text-gray-900 dark:text-white">SKH Transit • Powered by YellowBird</span>
               <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-semibold text-[10px]">
                 Verified APK
               </span>
             </div>
-            <span className="text-gray-500 dark:text-gray-400 font-medium">8.01 MB • Android 8.0+</span>
+            <span className="text-gray-500 dark:text-gray-400 font-medium">57.1 MB • Android 8.0+</span>
           </div>
 
           {/* Primary Action Button */}
@@ -176,7 +176,7 @@ export function DownloadPage() {
               </span>
               <div>
                 <span className="font-bold text-gray-900 dark:text-white">Open the Downloaded APK</span>
-                <p className="text-gray-500 mt-0.5">Tap <strong>Open</strong> from your notification bar or find <strong>YellowBird.apk</strong> in your phone's <em>Files / Downloads</em> folder.</p>
+                <p className="text-gray-500 mt-0.5">Tap <strong>Open</strong> from your notification bar or find <strong>SKH Transit.apk</strong> in your phone's <em>Files / Downloads</em> folder.</p>
               </div>
             </div>
 
@@ -201,7 +201,7 @@ export function DownloadPage() {
             href="/login"
             className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-600 hover:text-brand-700 dark:text-brand-400 hover:underline"
           >
-            <span>Open YellowBird Web Portal in Browser</span>
+            <span>Open SKH Transit Web Portal in Browser</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>

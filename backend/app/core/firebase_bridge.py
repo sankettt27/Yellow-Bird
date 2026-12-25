@@ -927,3 +927,85 @@ async def read_rtdb_live_buses() -> dict[str, dict[str, Any]]:
     except Exception as exc:
         logger.warning("RTDB live_buses read warning: %s", exc)
     return {}
+
+
+async def firestore_query_active_route_trips(
+    route_id: str,
+    *,
+    max_age_hours: float = 12.0,
+) -> list[dict[str, Any]]:
+    """
+    Query Firestore `trips` for fresh, non-ended `in_progress` trips on `route_id`.
+    Uses a single-field EQUAL filter (automatic single-field index, no composite index needed).
+    """
+    if not route_id:
+        return []
+    sa = _load_service_account()
+    access_token = await _get_google_access_token() if sa else None
+    if not sa or not access_token:
+        return []
+    project = _get_project_id(sa)
+    if not project:
+        return []
+
+    url = (
+        f"https://firestore.googleapis.com/v1/projects/{project}"
+        "/databases/(default)/documents:runQuery"
+    )
+    query_body = {
+        "structuredQuery": {
+            "from": [{"collectionId": "trips"}],
+            "where": {
+                "fieldFilter": {
+                    "field": {"fieldPath": "route_id"},
+                    "op": "EQUAL",
+                    "value": {"stringValue": route_id},
+                }
+            },
+        }
+    }
+    now_ms = int(time.time() * 1000)
+    max_age_ms = int(max_age_hours * 3600 * 1000)
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.post(
+                url,
+                json=query_body,
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if res.status_code != 200:
+                return []
+            rows = res.json()
+            if not isinstance(rows, list):
+                return []
+            active: list[dict[str, Any]] = []
+            for row in rows:
+                doc = row.get("document") if isinstance(row, dict) else None
+                if not doc:
+                    continue
+                item = {k: _from_fs_value(v) for k, v in doc.get("fields", {}).items()}
+                item["_doc_id"] = doc.get("name", "").rsplit("/", 1)[-1]
+                if str(item.get("status") or "").lower() != "in_progress":
+                    continue
+                ended_at = item.get("ended_at")
+                if ended_at is not None and str(ended_at).strip() != "":
+                    continue
+                updated_ms = item.get("updated_at_ms")
+                ref_ms: int | None = int(updated_ms) if isinstance(updated_ms, (int, float)) else None
+                if ref_ms is None and item.get("started_at"):
+                    try:
+                        from datetime import datetime, timezone
+                        dt = datetime.fromisoformat(str(item["started_at"]).replace("Z", "+00:00"))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        ref_ms = int(dt.timestamp() * 1000)
+                    except Exception:
+                        ref_ms = None
+                if ref_ms is not None and (now_ms - ref_ms) >= max_age_ms:
+                    continue
+                active.append(item)
+            return active
+    except Exception as exc:
+        logger.warning("Firestore active route trip query warning (%s): %s", route_id, exc)
+    return []

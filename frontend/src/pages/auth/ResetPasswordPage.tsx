@@ -136,8 +136,8 @@ export function ResetPasswordPage() {
                 <Bus className="w-8 h-8" />
               </div>
               <div>
-                <span className="text-2xl font-bold tracking-tight">YellowBird</span>
-                <p className="text-xs text-white/70 font-medium">School Transport System</p>
+                <span className="text-2xl font-bold tracking-tight">SKH Transit</span>
+                <p className="text-xs text-white/70 font-medium">Powered by YellowBird</p>
               </div>
             </div>
             <h2 className="text-4xl font-bold leading-tight mb-4">
@@ -167,8 +167,8 @@ export function ResetPasswordPage() {
                 <Bus className="w-6 h-6" />
               </div>
               <div>
-                <span className="text-xl font-bold tracking-tight">YellowBird</span>
-                <p className="text-[10px] text-white/70 font-medium leading-tight">School Transport System</p>
+                <span className="text-xl font-bold tracking-tight">SKH Transit</span>
+                <p className="text-[10px] text-white/70 font-medium leading-tight">Powered by YellowBird</p>
               </div>
             </div>
             <h2 className="text-2xl font-bold leading-snug mb-1">New Password</h2>

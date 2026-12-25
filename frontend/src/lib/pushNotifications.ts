@@ -58,7 +58,7 @@ export async function initNativePushNotifications(
   try {
     await PushNotifications.createChannel({
       id: 'yellowbird_alerts',
-      name: 'YellowBird Bus Alerts',
+      name: 'SKH Transit Bus Alerts',
       description: 'Trip start, bus approaching, and arrival alerts',
       importance: 5,
       visibility: 1,
@@ -83,7 +83,7 @@ export async function initNativePushNotifications(
     });
 
     await PushNotifications.addListener('pushNotificationReceived', (notification: PushNotificationSchema) => {
-      const title = notification.title || 'YellowBird Alert';
+      const title = notification.title || 'SKH Transit Alert';
       const body = notification.body || '';
       toast.success(body ? `${title}: ${body}` : title, { duration: 6000 });
       onNotificationReceived?.();

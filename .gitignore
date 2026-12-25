@@ -34,6 +34,8 @@ YellowBird-Admin-Portal/
 *.apk
 !YellowBird-final.apk
 !frontend/public/YellowBird.apk
+!SKH Transit.apk
+!frontend/public/SKH Transit.apk
 *.aab
 *.zip
 android/app/build/

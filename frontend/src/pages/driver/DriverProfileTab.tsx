@@ -408,7 +408,7 @@ export function DriverProfileTab() {
       >
         <SectionTitle>About</SectionTitle>
         <SettingRow icon={Info} iconColor="text-gray-400" label="App Version" right={<span className="text-xs text-gray-400 font-mono">1.0.0</span>} />
-        <SettingRow icon={Smartphone} iconColor="text-gray-400" label="YellowBird" description="By sanket Zinjurke" />
+        <SettingRow icon={Smartphone} iconColor="text-gray-400" label="SKH Transit" description="Powered by YellowBird • By Sanket Zinjurke" />
       </motion.div>
 
       {/* Logout */}

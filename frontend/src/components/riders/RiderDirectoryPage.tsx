@@ -8,20 +8,15 @@ import { useState, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Search, Plus, Pencil, Trash2, Bus, X, Users, Upload, FileSpreadsheet,
-  ChevronLeft, ChevronRight, RefreshCw, Eye, EyeOff, Mail, MapPin, Download,
+  ChevronLeft, ChevronRight, RefreshCw, Eye, EyeOff, Mail, Route as RouteIcon, Download,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
-import type { Student, Staff, PaginatedResponse, Bus as BusType } from '@/types';
+import type { Student, Staff, PaginatedResponse, Bus as BusType, Route as RouteType } from '@/types';
 
 type RiderMode = 'student' | 'staff';
 type RiderRecord = Student | Staff;
-
-interface BusStopItem {
-  id: string;
-  name: string;
-}
 
 interface UploadResult {
   message: string;
@@ -36,7 +31,7 @@ const MODE_CONFIG = {
     endpoint: '/students',
     queryKey: 'students',
     title: 'Students Roster',
-    subtitle: 'Manage student profiles, login credentials, assigned buses, and bus stops',
+    subtitle: 'Manage student profiles, login credentials, assigned buses, and bus routes',
     addLabel: 'Add Student',
     modalCreateTitle: 'Enroll New Student',
     modalEditTitle: 'Edit Student Info',
@@ -46,7 +41,7 @@ const MODE_CONFIG = {
     searchPlaceholder: 'Search by student name, class, or email...',
     uploadTitle: 'Bulk Upload Students',
     templateFilename: 'yellowbird_students_template.xlsx',
-    excelCols: ['Full Name', 'Class', 'Assigned Bus', 'Assigned Bus Stop', 'Email', 'Password'],
+    excelCols: ['Full Name', 'Class', 'Assigned Bus', 'Assigned Bus Route', 'Email', 'Password'],
     includeClass: true,
     singular: 'student',
   },
@@ -54,7 +49,7 @@ const MODE_CONFIG = {
     endpoint: '/staff',
     queryKey: 'staff',
     title: 'Staff Directory',
-    subtitle: 'Manage staff members, login credentials, assigned buses, and bus stops',
+    subtitle: 'Manage staff members, login credentials, assigned buses, and bus routes',
     addLabel: 'Add Staff',
     modalCreateTitle: 'Enroll New Staff',
     modalEditTitle: 'Edit Staff Info',
@@ -64,7 +59,7 @@ const MODE_CONFIG = {
     searchPlaceholder: 'Search by staff name or email...',
     uploadTitle: 'Bulk Upload Staff',
     templateFilename: 'yellowbird_staff_template.xlsx',
-    excelCols: ['Full Name', 'Assigned Bus', 'Assigned Bus Stop', 'Email', 'Password'],
+    excelCols: ['Full Name', 'Assigned Bus', 'Assigned Bus Route', 'Email', 'Password'],
     includeClass: false,
     singular: 'staff member',
   },
@@ -99,10 +94,10 @@ export function RiderDirectoryPage({ mode }: { mode: RiderMode }) {
     },
   });
 
-  const { data: stopsData } = useQuery<BusStopItem[]>({
-    queryKey: ['stops-all'],
+  const { data: routesData } = useQuery<PaginatedResponse<RouteType>>({
+    queryKey: ['routes-all'],
     queryFn: async () => {
-      const res = await api.get('/routes/stops/all');
+      const res = await api.get('/routes?page_size=100');
       return res.data;
     },
   });
@@ -142,7 +137,7 @@ export function RiderDirectoryPage({ mode }: { mode: RiderMode }) {
 
   const items = data?.items ?? [];
   const buses = busesData?.items ?? [];
-  const stops = stopsData ?? [];
+  const routes = (routesData?.items ?? []).filter((r) => r.is_active !== false);
 
   return (
     <div className="p-6 space-y-6">
@@ -213,8 +208,8 @@ export function RiderDirectoryPage({ mode }: { mode: RiderMode }) {
               const busLabel = item.assigned_bus_id
                 ? (buses.find((b) => b.id === item.assigned_bus_id)?.bus_number ?? 'Assigned')
                 : 'No Bus';
-              const stopLabel = item.pickup_stop_id
-                ? (stops.find((s) => s.id === item.pickup_stop_id)?.name ?? 'Assigned')
+              const routeLabel = item.assigned_route_id
+                ? ((routesData?.items ?? []).find((r) => r.id === item.assigned_route_id)?.name ?? 'Assigned')
                 : 'Unassigned';
 
               return (
@@ -253,9 +248,9 @@ export function RiderDirectoryPage({ mode }: { mode: RiderMode }) {
                         </span>
                         <span>•</span>
                         <span className="flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5" />
-                          <span className={item.pickup_stop_id ? 'text-brand-600 font-medium' : 'text-amber-500 font-medium'}>
-                            {stopLabel}
+                          <RouteIcon className="w-3.5 h-3.5" />
+                          <span className={item.assigned_route_id ? 'text-brand-600 font-medium' : 'text-amber-500 font-medium'}>
+                            {routeLabel}
                           </span>
                         </span>
                       </div>
@@ -346,7 +341,7 @@ export function RiderDirectoryPage({ mode }: { mode: RiderMode }) {
           mode={mode}
           item={editItem}
           buses={buses}
-          stops={stops}
+          routes={routes}
           isPending={createMutation.isPending || updateMutation.isPending}
           onClose={() => { setShowCreateModal(false); setEditItem(null); }}
           onSubmit={(formData) => {
@@ -375,7 +370,7 @@ function RiderModal({
   mode,
   item,
   buses,
-  stops,
+  routes,
   isPending,
   onClose,
   onSubmit,
@@ -383,7 +378,7 @@ function RiderModal({
   mode: RiderMode;
   item: RiderRecord | null;
   buses: BusType[];
-  stops: BusStopItem[];
+  routes: RouteType[];
   isPending: boolean;
   onClose: () => void;
   onSubmit: (data: any) => void;
@@ -397,7 +392,7 @@ function RiderModal({
     cfg.includeClass && item ? ((item as Student).class_name ?? '') : ''
   );
   const [assignedBusId, setAssignedBusId] = useState(item?.assigned_bus_id ?? '');
-  const [pickupStopId, setPickupStopId] = useState(item?.pickup_stop_id ?? '');
+  const [assignedRouteId, setAssignedRouteId] = useState(item?.assigned_route_id ?? '');
   const [email, setEmail] = useState(item?.email ?? '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -432,7 +427,7 @@ function RiderModal({
     const payload: Record<string, any> = {
       full_name: cleanName,
       assigned_bus_id: assignedBusId || null,
-      pickup_stop_id: pickupStopId || null,
+      assigned_route_id: assignedRouteId || null,
     };
 
     if (cfg.includeClass) {
@@ -501,17 +496,17 @@ function RiderModal({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">Assigned Bus Stop</label>
+            <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">Assigned Bus Route</label>
             <SearchableSelect
-              value={pickupStopId}
-              onChange={setPickupStopId}
+              value={assignedRouteId}
+              onChange={setAssignedRouteId}
               placeholder="None"
-              options={stops.map((s) => ({
-                label: s.name,
-                value: s.id,
+              options={routes.map((r) => ({
+                label: r.name,
+                value: r.id,
               }))}
             />
-            <p className="text-[10px] text-gray-400 mt-1">Designated stop for pickup and drop-off</p>
+            <p className="text-[10px] text-gray-400 mt-1">Designated route for trip tracking & start alerts</p>
           </div>
 
           <div>
@@ -646,7 +641,7 @@ function RiderUploadModal({
         <div className="space-y-4">
           <div className="p-4 bg-brand-50 dark:bg-brand-900/20 border border-brand-100 dark:border-brand-900 rounded-xl">
             <p className="text-xs text-brand-700 dark:text-brand-300 mb-2">
-              <strong>Excel (.xlsx) Column Headers:</strong> Full Name, Email, and Password are required; Assigned Bus and Assigned Bus Stop match by bus number / stop name.
+              <strong>Excel (.xlsx) Column Headers:</strong> Full Name, Email, and Password are required; Assigned Bus and Assigned Bus Route match by bus number / route name.
             </p>
             <div className="flex gap-1.5 flex-wrap mb-3">
               {cfg.excelCols.map((col) => (

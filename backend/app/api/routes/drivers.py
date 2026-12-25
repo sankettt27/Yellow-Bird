@@ -10,8 +10,8 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.tenant_db import check_email_exists_globally
 from app.core.firebase_sync import schedule_firebase_sync, sync_single_user_to_firebase
+from app.core.route_locks import find_active_route_conflict
 from app.models.driver import Driver
 from app.models.user import User
 from app.models.student import Student
@@ -41,9 +41,9 @@ async def create_driver(
     if not clean_email or "@" not in clean_email or " " in clean_email:
         raise HTTPException(status_code=400, detail="Please enter a valid driver email")
 
-    # Check if email exists (case-insensitive across current tenant and all other tenants)
+    # Check if email exists (case-insensitive)
     result = await db.execute(select(User).where(func.lower(User.email) == clean_email))
-    if result.scalar_one_or_none() or await check_email_exists_globally(clean_email):
+    if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
 
     if data.assigned_bus_id:
@@ -492,9 +492,22 @@ async def select_driver_assignment(
     if payload.route_id:
         if not target_bus:
             raise HTTPException(status_code=400, detail="Select an active bus first")
+        if my_active_trip and my_active_trip.route_id and my_active_trip.route_id != payload.route_id:
+            raise HTTPException(status_code=409, detail="End the current active trip before switching routes")
         route = await db.get(Route, payload.route_id)
         if not route or not route.is_active or route.school_id != current_user.school_id:
             raise HTTPException(status_code=400, detail="Selected route is unavailable or inactive")
+        conflict = await find_active_route_conflict(
+            db,
+            route_id=route.id,
+            driver_id=driver.id,
+            user_id=current_user.id,
+        )
+        if conflict:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This route is currently on an active trip with another driver ({conflict})",
+            )
         target_bus.assigned_route_id = route.id
 
     await db.commit()

@@ -96,13 +96,13 @@ function AdminLayout() {
           </div>
           <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-2">Mobile App Required</h2>
           <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
-            This portal is for administrators only. Please use the YellowBird app on your phone.
+            This portal is for administrators only. Please use the SKH Transit app on your phone.
           </p>
           <a
             href="/"
             className="inline-block px-6 py-3 bg-brand-500 text-white font-semibold text-sm rounded-xl hover:bg-brand-600 transition-colors"
           >
-            Open YellowBird App →
+            Open SKH Transit App →
           </a>
         </div>
       </div>

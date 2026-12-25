@@ -34,6 +34,9 @@ class Student(Base, TimestampMixin):
     assigned_bus_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("buses.id", ondelete="SET NULL"), nullable=True
     )
+    assigned_route_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("routes.id", ondelete="SET NULL"), nullable=True
+    )
 
     # Relationships
     school = relationship("School", back_populates="students")
@@ -42,6 +45,7 @@ class Student(Base, TimestampMixin):
     pickup_stop = relationship("BusStop", back_populates="pickup_students", foreign_keys=[pickup_stop_id])
     drop_stop = relationship("BusStop", back_populates="drop_students", foreign_keys=[drop_stop_id])
     assigned_bus = relationship("Bus", back_populates="students")
+    assigned_route = relationship("Route", foreign_keys=[assigned_route_id])
 
     def __repr__(self) -> str:
         return f"<Student(id={self.id}, name={self.full_name})>"
