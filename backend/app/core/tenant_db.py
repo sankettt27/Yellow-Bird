@@ -123,6 +123,9 @@ async def ensure_tenant_storage(schema_name: str) -> str:
             await conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"'))
             await conn.execute(text(f'SET LOCAL search_path TO "{schema_name}"'))
             await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
+            await conn.execute(text("ALTER TABLE students ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
+            await conn.execute(text("ALTER TABLE staff ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
         _initialized_tenants.add(schema_name)
         return f"schema:{schema_name}"
 
@@ -132,6 +135,11 @@ async def ensure_tenant_storage(schema_name: str) -> str:
         cols = (await conn.execute(text("PRAGMA table_info(students)"))).fetchall()
         if cols and not any(col[1] == "user_id" for col in cols):
             await conn.execute(text("ALTER TABLE students ADD COLUMN user_id VARCHAR(36)"))
+        if cols and not any(col[1] == "assigned_route_id" for col in cols):
+            await conn.execute(text("ALTER TABLE students ADD COLUMN assigned_route_id VARCHAR(36)"))
+        staff_cols = (await conn.execute(text("PRAGMA table_info(staff)"))).fetchall()
+        if staff_cols and not any(col[1] == "assigned_route_id" for col in staff_cols):
+            await conn.execute(text("ALTER TABLE staff ADD COLUMN assigned_route_id VARCHAR(36)"))
     _initialized_tenants.add(schema_name)
     return _sqlite_tenant_url(schema_name)
 

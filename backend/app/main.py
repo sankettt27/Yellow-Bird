@@ -16,6 +16,8 @@ from app.core.database import create_tables, engine
 from app.core.firebase_sync import register_firebase_sync_hooks, schedule_firebase_sync
 from app.core.tenant_db import (
     dispose_tenant_engines,
+    ensure_tenant_storage,
+    list_registered_tenants,
     migrate_anchor_admin_to_tenant,
     register_tenant_session_hooks,
 )
@@ -65,8 +67,10 @@ async def lifespan(app: FastAPI):
     await seed_demo_data()
 
     # Ensure existing anchor admin (`microsoftsanket72@gmail.com`) and all future admins
-    # run in their own isolated schema/database.
+    # run in their own isolated schema/database, and verify columns on all registered tenants.
     await migrate_anchor_admin_to_tenant()
+    for tenant in await list_registered_tenants():
+        await ensure_tenant_storage(tenant.schema_name)
 
     register_tenant_session_hooks()
     register_firebase_sync_hooks()
