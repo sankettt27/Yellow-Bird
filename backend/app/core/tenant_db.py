@@ -552,14 +552,107 @@ async def migrate_anchor_admin_to_tenant(
             (DeviceToken, device_tokens),
         ]
 
+        user_id_set = set(user_ids)
+        route_id_set = set(route_ids)
+        stop_id_set = {s.id for s in school_stops}
+        bus_id_set = set(bus_ids)
+        driver_id_set = {d.id for d in drivers}
+        parent_id_set = {p.id for p in parents}
+        valid_trip_id_set: set[str] = set()
+
+        def _sanitize_tenant_row(model: Any, data: dict[str, Any]) -> bool:
+            if model in (Route, BusStop):
+                if data.get("created_by") not in user_id_set:
+                    data["created_by"] = None
+            elif model is RouteStop:
+                if data.get("route_id") not in route_id_set or data.get("stop_id") not in stop_id_set:
+                    return False
+            elif model is Bus:
+                if data.get("assigned_route_id") not in route_id_set:
+                    data["assigned_route_id"] = None
+            elif model is Driver:
+                if data.get("user_id") not in user_id_set:
+                    return False
+                if data.get("assigned_bus_id") not in bus_id_set:
+                    data["assigned_bus_id"] = None
+            elif model is Parent:
+                if data.get("user_id") not in user_id_set:
+                    return False
+            elif model is Staff:
+                if data.get("user_id") not in user_id_set:
+                    return False
+                if data.get("pickup_stop_id") not in stop_id_set:
+                    data["pickup_stop_id"] = None
+                if data.get("assigned_bus_id") not in bus_id_set:
+                    data["assigned_bus_id"] = None
+                if data.get("assigned_route_id") not in route_id_set:
+                    data["assigned_route_id"] = None
+            elif model is Student:
+                if data.get("user_id") not in user_id_set:
+                    data["user_id"] = None
+                if data.get("parent_id") not in parent_id_set:
+                    data["parent_id"] = None
+                if data.get("pickup_stop_id") not in stop_id_set:
+                    data["pickup_stop_id"] = None
+                if data.get("drop_stop_id") not in stop_id_set:
+                    data["drop_stop_id"] = None
+                if data.get("assigned_bus_id") not in bus_id_set:
+                    data["assigned_bus_id"] = None
+                if data.get("assigned_route_id") not in route_id_set:
+                    data["assigned_route_id"] = None
+            elif model is CoordinatorAssignment:
+                if data.get("user_id") not in user_id_set:
+                    return False
+                if data.get("bus_id") not in bus_id_set:
+                    data["bus_id"] = None
+            elif model is RouteReview:
+                if data.get("route_id") not in route_id_set:
+                    data["route_id"] = None
+                if data.get("reviewed_by") not in user_id_set:
+                    data["reviewed_by"] = None
+                if data.get("route_id") is None and data.get("reviewed_by") is None:
+                    return False
+            elif model is Trip:
+                if data.get("bus_id") not in bus_id_set or data.get("driver_id") not in driver_id_set:
+                    return False
+                if data.get("route_id") not in route_id_set:
+                    data["route_id"] = None
+                valid_trip_id_set.add(data["id"])
+            elif model is RouteProgress:
+                if data.get("trip_id") not in valid_trip_id_set or data.get("route_id") not in route_id_set:
+                    return False
+            elif model is TripLocation:
+                if data.get("trip_id") not in valid_trip_id_set:
+                    return False
+            elif model is Notification:
+                if data.get("user_id") not in user_id_set:
+                    return False
+                if data.get("trip_id") not in valid_trip_id_set:
+                    data["trip_id"] = None
+            elif model in (PasswordResetToken, DeviceToken):
+                if data.get("user_id") not in user_id_set:
+                    return False
+            return True
+
         # Copy all rows into the dedicated tenant DB/schema in topological FK order
         async with open_tenant_session(schema_name) as dst_db:
             already_copied = await dst_db.get(School, school_id)
             if already_copied is None:
                 for model, rows in groups:
+                    if not rows:
+                        continue
                     cols = _table_cols(model)
+                    added = False
                     for row in rows:
-                        dst_db.add(model(**_row_dict(row, cols)))
+                        data = _row_dict(row, cols)
+                        if not _sanitize_tenant_row(model, data):
+                            continue
+                        dst_db.add(model(**data))
+                        added = True
+                    if added:
+                        # Flush parent tables before adding child rows so PostgreSQL
+                        # preserves topological FK order across unlinked ORM models.
+                        await dst_db.flush()
                 await dst_db.commit()
 
         # Register directory & user index in central DB before cleaning old shared rows
