@@ -31,7 +31,10 @@ google-services.json
 dist/
 build/
 dist-electron/
+dist-release/
 YellowBird-Admin-Portal/
+SKH-Transit-Admin/
+*.exe
 *.apk
 !SKH Transit.apk
 !frontend/public/SKH Transit.apk

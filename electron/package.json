@@ -1,0 +1,58 @@
+{
+  "name": "yellowbird-admin-portal",
+  "version": "1.0.0",
+  "description": "SKH Transit (Powered by YellowBird) - Dedicated Desktop Admin Portal",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win"
+  },
+  "keywords": [
+    "skh-transit",
+    "yellowbird",
+    "school-bus",
+    "tracking",
+    "admin-portal",
+    "electron"
+  ],
+  "author": "Sanket Zinjurke <sanketzinjurke83@gmail.com>",
+  "license": "Proprietary",
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.yellowbird.admin",
+    "productName": "SKH Transit Admin Portal",
+    "directories": {
+      "output": "dist-release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "icon.ico",
+      "dist/**/*"
+    ],
+    "win": {
+      "icon": "icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        "portable",
+        "nsis"
+      ]
+    },
+    "portable": {
+      "artifactName": "${productName}.exe"
+    },
+    "nsis": {
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SKH Transit Admin Portal"
+    }
+  }
+}
