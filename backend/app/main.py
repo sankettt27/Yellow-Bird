@@ -147,4 +147,5 @@ async def health_check():
         "status": "healthy",
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
+        "schema_mode": "schema_translate_map",
     }

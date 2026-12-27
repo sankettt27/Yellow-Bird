@@ -23,9 +23,8 @@ def build_connect_args(raw_url: str) -> dict:
     if "sqlite" in raw_url:
         return {"check_same_thread": False}
     if "postgresql" in raw_url:
-        # Disable asyncpg & SQLAlchemy prepared-statement caches so pooled connections
-        # switching schemas via SET LOCAL search_path (or running behind Neon/PgBouncer)
-        # never collide on cached query plans or schema-local ENUM type OIDs.
+        # Disable asyncpg & SQLAlchemy prepared-statement caches so dynamic schema DDL
+        # and PgBouncer pooled connections never reuse stale prepared plans or OIDs.
         ssl_ctx = ssl.create_default_context()
         ssl_ctx.check_hostname = False
         ssl_ctx.verify_mode = ssl.CERT_NONE
@@ -33,7 +32,6 @@ def build_connect_args(raw_url: str) -> dict:
             "ssl": ssl_ctx,
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
-            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4().hex}__",
         }
     return {}
 

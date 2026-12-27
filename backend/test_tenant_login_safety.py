@@ -73,14 +73,83 @@ class TenantLoginSafetyTests(unittest.IsolatedAsyncioTestCase):
         pg_args = build_connect_args("postgresql+asyncpg://user:pass@ep-demo-pooler.neon.tech/neondb")
         self.assertEqual(pg_args["statement_cache_size"], 0)
         self.assertEqual(pg_args["prepared_statement_cache_size"], 0)
-        name_fn = pg_args["prepared_statement_name_func"]
-        first = name_fn()
-        second = name_fn()
-        self.assertTrue(first.startswith("__asyncpg_"))
-        self.assertNotEqual(first, second)
 
         sqlite_args = build_connect_args("sqlite+aiosqlite:///./transport.db")
         self.assertEqual(sqlite_args, {"check_same_thread": False})
+
+    async def test_postgres_open_tenant_session_binds_schema_translate_map(self):
+        from sqlalchemy import text as sa_text
+
+        sqlite_eng = create_async_engine("sqlite+aiosqlite://")
+        async with sqlite_eng.begin() as conn:
+            await conn.execute(sa_text("ATTACH DATABASE ':memory:' AS tenant_stm1"))
+        teng = sqlite_eng.execution_options(schema_translate_map={None: "tenant_stm1"})
+        async with teng.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        sqlite_sf = async_sessionmaker(sqlite_eng, expire_on_commit=False)
+
+        class _PgProxyEngine:
+            class _Dialect:
+                name = "postgresql"
+
+            dialect = _Dialect()
+
+            def __init__(self, real_eng):
+                self._real = real_eng
+
+            def execution_options(self, **kw):
+                return self._real.execution_options(**kw)
+
+        try:
+            with (
+                patch.object(tenant_mod, "engine", _PgProxyEngine(sqlite_eng)),
+                patch.object(tenant_mod, "async_session_factory", sqlite_sf),
+                patch.object(
+                    tenant_mod,
+                    "ensure_tenant_storage",
+                    new=AsyncMock(return_value="schema:tenant_stm1"),
+                ),
+            ):
+                async with tenant_mod.open_tenant_session("tenant_stm1") as sess:
+                    self.assertEqual(
+                        sess.bind.sync_engine.get_execution_options().get("schema_translate_map"),
+                        {None: "tenant_stm1"},
+                    )
+                    school = School(name="STM Tenant School")
+                    sess.add(school)
+                    await sess.flush()
+                    user = User(
+                        school_id=school.id,
+                        email="stm@school.edu.in",
+                        password_hash=hash_password("sanket123"),
+                        full_name="STM User",
+                        role=UserRole.STUDENT,
+                        is_active=True,
+                    )
+                    sess.add(user)
+                    await sess.commit()
+
+                async with tenant_mod.open_tenant_session("tenant_stm1") as sess2:
+                    with (
+                        patch(
+                            "app.api.routes.auth.sync_single_user_to_firebase",
+                            new=AsyncMock(return_value=None),
+                        ),
+                        patch(
+                            "app.api.routes.auth.create_firebase_custom_token",
+                            return_value="fb-custom-token",
+                        ),
+                    ):
+                        tok = await _authenticate_in_session(
+                            sess2,
+                            email_clean="stm@school.edu.in",
+                            password="sanket123",
+                            tenant_schema="tenant_stm1",
+                        )
+                    self.assertEqual(tok.user.email, "stm@school.edu.in")
+        finally:
+            await sqlite_eng.dispose()
 
     def test_verify_password_handles_corrupted_hashes_safely(self):
         hashed = hash_password("Secret@123")

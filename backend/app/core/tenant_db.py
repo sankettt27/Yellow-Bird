@@ -276,13 +276,11 @@ async def open_tenant_session(schema_name: str | None) -> AsyncIterator[AsyncSes
         await ensure_tenant_storage(schema_name)
 
         if engine.dialect.name == "postgresql":
-            async with async_session_factory() as session:
+            # Qualify every query with the tenant schema directly so pooled asyncpg
+            # connections never rely on mutable search_path or trigger InvalidCachedStatementError.
+            tenant_engine = engine.execution_options(schema_translate_map={None: schema_name})
+            async with async_session_factory(bind=tenant_engine) as session:
                 session.info["tenant_schema"] = schema_name
-
-                @event.listens_for(session.sync_session, "after_begin")
-                def _apply_search_path(sync_sess, transaction, connection) -> None:
-                    connection.execute(text(f'SET LOCAL search_path TO "{schema_name}"'))
-
                 yield session
                 await flush_session_tenant_index(session)
             return
