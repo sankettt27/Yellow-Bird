@@ -119,10 +119,33 @@ async def ensure_tenant_storage(schema_name: str) -> str:
         return f"schema:{schema_name}" if engine.dialect.name == "postgresql" else _sqlite_tenant_url(schema_name)
 
     if engine.dialect.name == "postgresql":
+        async with engine.connect() as conn:
+            admin_conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            await admin_conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"'))
+            has_local_enum = (
+                await admin_conn.execute(
+                    text(
+                        "SELECT 1 FROM pg_type t "
+                        "JOIN pg_namespace n ON n.oid = t.typnamespace "
+                        "WHERE n.nspname = :schema AND t.typname = 'userrole'"
+                    ),
+                    {"schema": schema_name},
+                )
+            ).scalar_one_or_none()
+            if has_local_enum:
+                await admin_conn.execute(
+                    text(f'ALTER TYPE "{schema_name}".userrole ADD VALUE IF NOT EXISTS \'BUS_COORDINATOR\'')
+                )
+                await admin_conn.execute(
+                    text(f'ALTER TYPE "{schema_name}".userrole ADD VALUE IF NOT EXISTS \'STUDENT\'')
+                )
+                await admin_conn.execute(
+                    text(f'ALTER TYPE "{schema_name}".userrole ADD VALUE IF NOT EXISTS \'STAFF\'')
+                )
         async with engine.begin() as conn:
-            await conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema_name}"'))
             await conn.execute(text(f'SET LOCAL search_path TO "{schema_name}"'))
             await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text("ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS session_token VARCHAR(64)"))
             await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
             await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
             await conn.execute(text("ALTER TABLE IF EXISTS staff ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))

@@ -18,23 +18,34 @@ settings = get_settings()
 import re
 import ssl
 
-db_url = settings.DATABASE_URL
-connect_args = {}
+def build_connect_args(raw_url: str) -> dict:
+    """Build async driver connect_args safe for SQLite and multi-schema PostgreSQL."""
+    if "sqlite" in raw_url:
+        return {"check_same_thread": False}
+    if "postgresql" in raw_url:
+        # Disable asyncpg & SQLAlchemy prepared-statement caches so pooled connections
+        # switching schemas via SET LOCAL search_path (or running behind Neon/PgBouncer)
+        # never collide on cached query plans or schema-local ENUM type OIDs.
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        return {
+            "ssl": ssl_ctx,
+            "statement_cache_size": 0,
+            "prepared_statement_cache_size": 0,
+            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4().hex}__",
+        }
+    return {}
 
-if "sqlite" in db_url:
-    connect_args = {"check_same_thread": False}
-elif "postgresql" in db_url:
+
+db_url = settings.DATABASE_URL
+if "postgresql" in db_url and "sslmode=" in db_url:
     # Strip invalid 'sslmode' query param for asyncpg
-    if "sslmode=" in db_url:
-        db_url = re.sub(r"[?&]sslmode=[^&]+", "", db_url)
-        if db_url.endswith("?") or db_url.endswith("&"):
-            db_url = db_url[:-1]
-    
-    # Create SSL context for cloud PostgreSQL (Neon / Supabase)
-    ssl_ctx = ssl.create_default_context()
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
-    connect_args = {"ssl": ssl_ctx}
+    db_url = re.sub(r"[?&]sslmode=[^&]+", "", db_url)
+    if db_url.endswith("?") or db_url.endswith("&"):
+        db_url = db_url[:-1]
+
+connect_args = build_connect_args(db_url)
 
 engine_kwargs: dict = {
     "echo": settings.DEBUG,

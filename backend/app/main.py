@@ -49,6 +49,7 @@ async def lifespan(app: FastAPI):
     await create_tables()
     if engine.dialect.name == "postgresql":
         async with engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS session_token VARCHAR(64)"))
             await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
             await conn.execute(text("ALTER TABLE IF EXISTS students ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
             await conn.execute(text("ALTER TABLE IF EXISTS staff ADD COLUMN IF NOT EXISTS assigned_route_id VARCHAR(36)"))
