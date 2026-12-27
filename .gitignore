@@ -20,6 +20,7 @@ frontend/.env
 frontend/.env.*
 backend/.env
 backend/.env.*
+google-services.json
 
 # Allow sanitized example templates
 !.env.example
@@ -32,15 +33,18 @@ build/
 dist-electron/
 YellowBird-Admin-Portal/
 *.apk
-!YellowBird-final.apk
-!frontend/public/YellowBird.apk
 !SKH Transit.apk
 !frontend/public/SKH Transit.apk
 *.aab
 *.zip
 android/app/build/
 android/.gradle/
+android/.kotlin/
 android/build/
+.dart_tool/
+.flutter-plugins*
+local.properties
+*.iml
 
 # Database & SQLite
 *.db
