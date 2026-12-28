@@ -80,9 +80,27 @@
 
 .yb-app-shell {
   background:
-    radial-gradient(ellipse at 100% 0%, rgba(247, 201, 72, 0.16), transparent 34rem),
+    radial-gradient(ellipse at 100% 0%, rgba(247, 201, 72, 0.18), transparent 38rem),
+    radial-gradient(circle at 0% 100%, rgba(18, 101, 72, 0.06), transparent 32rem),
     #FFF9ED;
-  color: #35433B;
+  color: #162F2B;
+}
+
+.dark .yb-app-shell {
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(247, 201, 72, 0.08), transparent 36rem),
+    radial-gradient(circle at 0% 100%, rgba(18, 101, 72, 0.14), transparent 34rem),
+    #0f1816;
+  color: #f3efe6;
+}
+
+.yb-studio-grid {
+  background-image: radial-gradient(rgba(22, 47, 43, 0.07) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.dark .yb-studio-grid {
+  background-image: radial-gradient(rgba(247, 201, 72, 0.08) 1px, transparent 1px);
 }
 
 .yb-topbar {

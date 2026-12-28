@@ -3,7 +3,9 @@
  * Separate from the mobile Driver/Parent app.
  */
 
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useState } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from '@/stores/authStore';
@@ -31,7 +33,8 @@ import { TripsPage } from '@/pages/trips/TripsPage';
 import { SettingsPage } from '@/pages/settings/SettingsPage';
 import { Outlet } from 'react-router-dom';
 
-const SIDEBAR_WIDTH = 260;
+const SIDEBAR_EXPANDED_WIDTH = 260;
+const SIDEBAR_COLLAPSED_WIDTH = 76;
 
 /**
  * Boot guard — runs once on module load, before React renders.
@@ -108,15 +111,29 @@ function AdminLayout() {
     );
   }
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const sidebarWidth = sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_EXPANDED_WIDTH;
+  const location = useLocation();
+
   return (
-    <div className="min-h-screen bg-surface dark:bg-gray-950">
-      <Sidebar />
-      <Topbar sidebarWidth={SIDEBAR_WIDTH} />
+    <div className="min-h-screen yb-app-shell yb-studio-grid">
+      <Sidebar
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+      />
+      <Topbar sidebarWidth={sidebarWidth} />
       <main
         className="pt-16 min-h-screen transition-all duration-200"
-        style={{ marginLeft: SIDEBAR_WIDTH }}
+        style={{ marginLeft: sidebarWidth }}
       >
-        <Outlet />
+        <motion.div
+          key={location.pathname}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        >
+          <Outlet />
+        </motion.div>
       </main>
     </div>
   );
