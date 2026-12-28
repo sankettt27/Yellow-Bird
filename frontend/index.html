@@ -17,6 +17,56 @@
     <title>SKH Transit</title>
   </head>
   <body>
+    <script>
+      (function () {
+        try {
+          var ua = navigator.userAgent || '';
+          var isIos =
+            /iPad|iPhone|iPod/.test(ua) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          if (!isIos) return;
+
+          var el = document.createElement('div');
+          el.id = 'skh-ios-splash';
+          el.setAttribute('aria-label', 'Sapkal Knowledge Hub SKH Transit Splash Screen');
+          el.style.cssText =
+            'position:fixed;inset:0;z-index:9999;background:#ffffff;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding-top:env(safe-area-inset-top,0px);overflow:hidden;transition:opacity 280ms ease-out;';
+
+          var heroWrap = document.createElement('div');
+          heroWrap.style.cssText =
+            'flex:1;width:100%;display:flex;align-items:center;justify-content:center;padding:16px 20px 0;';
+
+          var heroImg = document.createElement('img');
+          heroImg.src = '/splash-hero.jpg';
+          heroImg.alt = 'Sapkal Knowledge Hub — Smart Campus. Safer Journeys.';
+          heroImg.style.cssText =
+            'width:100%;max-width:440px;max-height:54dvh;object-fit:contain;display:block;';
+          heroWrap.appendChild(heroImg);
+
+          var footerImg = document.createElement('img');
+          footerImg.src = '/splash-footer.jpg';
+          footerImg.alt = 'Powered by YellowBird';
+          footerImg.style.cssText =
+            'width:100%;max-width:540px;max-height:30dvh;object-fit:contain;object-position:center bottom;display:block;flex-shrink:0;';
+
+          el.appendChild(heroWrap);
+          el.appendChild(footerImg);
+          document.body.appendChild(el);
+
+          window.__skhIosSplashShownAt = Date.now();
+          // Fail-safe cleanup if JS bundle fails or slows down on weak network
+          window.__skhIosSplashFailsafe = window.setTimeout(function () {
+            var node = document.getElementById('skh-ios-splash');
+            if (!node) return;
+            node.style.opacity = '0';
+            node.style.pointerEvents = 'none';
+            window.setTimeout(function () {
+              if (node && node.parentNode) node.parentNode.removeChild(node);
+            }, 300);
+          }, 2400);
+        } catch (e) {}
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
