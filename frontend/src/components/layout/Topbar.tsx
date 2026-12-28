@@ -3,6 +3,7 @@
  */
 
 import { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -34,6 +35,7 @@ export function Topbar({ sidebarWidth }: TopbarProps) {
   const { user, logout } = useAuthStore();
   const [isDark, setIsDark] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
 
@@ -204,7 +206,7 @@ export function Topbar({ sidebarWidth }: TopbarProps) {
                     type="button"
                     onClick={() => {
                       setShowUserMenu(false);
-                      logout();
+                      setShowLogoutConfirm(true);
                     }}
                     className="w-full flex items-center gap-3 px-4 py-2.5 text-sm font-semibold text-[#B84A24] dark:text-red-400 hover:bg-[#FFF3E9] dark:hover:bg-red-500/10"
                   >
@@ -216,6 +218,67 @@ export function Topbar({ sidebarWidth }: TopbarProps) {
           </AnimatePresence>
         </div>
       </div>
+
+      {/* Logout Confirmation Modal rendered in document.body so it overlays Sidebar & Topbar */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {showLogoutConfirm && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#162F2B]/55 backdrop-blur-sm"
+                onClick={() => setShowLogoutConfirm(false)}
+              >
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.94, y: 12 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.94, y: 12 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-sm rounded-3xl bg-white dark:bg-gray-900 border border-[#E7DFD0] dark:border-gray-800 shadow-2xl p-6 space-y-5"
+                >
+                  <div className="flex items-start gap-4">
+                    <div className="w-12 h-12 rounded-2xl bg-[#FFF3E9] dark:bg-red-500/15 border border-[#B84A24]/20 flex items-center justify-center text-[#B84A24] dark:text-red-400 shrink-0">
+                      <LogOut className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-extrabold text-[#162F2B] dark:text-white">
+                        Confirm Logout
+                      </h3>
+                      <p className="text-sm text-[#52645F] dark:text-gray-400 mt-1 leading-relaxed">
+                        Are you sure you want to log out of the SKH Transit Admin Portal?
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowLogoutConfirm(false)}
+                      className="flex-1 py-2.5 px-4 rounded-xl border border-[#E7DFD0] dark:border-gray-700 text-sm font-semibold text-[#162F2B] dark:text-gray-300 hover:bg-[#F3F5F2] dark:hover:bg-gray-800 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLogoutConfirm(false);
+                        logout();
+                      }}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-[#B84A24] hover:bg-[#983414] text-white text-sm font-bold shadow-sm transition-colors"
+                    >
+                      Yes, Log Out
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        )}
     </header>
   );
 }

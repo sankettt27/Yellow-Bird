@@ -26,9 +26,6 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
   const [showPassword, setShowPassword] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
 
-  const defaultEmail = appMode === 'admin' ? 'admin@greenfield.edu.in' : '';
-  const defaultPassword = appMode === 'admin' ? 'admin123' : '';
-
   const {
     register,
     handleSubmit,
@@ -36,8 +33,8 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
   } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
     defaultValues: {
-      email: defaultEmail,
-      password: defaultPassword,
+      email: '',
+      password: '',
     },
   });
 
@@ -458,7 +455,7 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
                   type="email"
                   {...register('email')}
                   className="w-full px-4 py-3.5 sm:py-3 rounded-xl border border-[#E7DFD0] bg-[#FFFEFA] text-[#35433B] text-sm sm:text-base outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 focus:bg-white transition-all placeholder:text-gray-400"
-                  placeholder="you@school.edu"
+                  placeholder="Enter your email address"
                   autoComplete="email"
                   inputMode="email"
                 />
@@ -489,8 +486,8 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
                 <input
                   type={showPassword ? 'text' : 'password'}
                   {...register('password')}
-                  className="w-full px-4 py-3.5 sm:py-3 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 text-gray-900 dark:text-white text-sm sm:text-base outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 focus:bg-white dark:focus:bg-gray-800 transition-all pr-12 placeholder:text-gray-400"
-                  placeholder="••••••••"
+                  className="w-full px-4 py-3.5 sm:py-3 rounded-xl border border-[#E7DFD0] bg-[#FFFEFA] text-[#35433B] text-sm sm:text-base outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 focus:bg-white transition-all pr-12 placeholder:text-gray-400"
+                  placeholder="Enter your password"
                   autoComplete="current-password"
                 />
                 <button
@@ -540,60 +537,29 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
             </p>
           </div>
 
-          {/* Download Mobile App Link */}
-          <div className="mt-3 text-center">
-            <a
-              href="/download"
-              className="inline-flex items-center gap-1.5 text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 px-3.5 py-1.5 rounded-xl border border-amber-500/30 shadow-sm transition-all"
-            >
-              <Smartphone className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-              Download Android App (.apk) →
-            </a>
-          </div>
-
-          {/* Quick Admin Portal Link */}
+          {/* Download Mobile App & Switch to Admin Portal Links (unified web only) */}
           {appMode !== 'admin' && (
-            <div className="mt-4 text-center">
-              <a
-                href="/admin"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 hover:underline bg-brand-50 dark:bg-brand-500/10 px-3 py-1.5 rounded-lg border border-brand-200 dark:border-brand-500/20 transition-all"
-              >
-                <Shield className="w-3.5 h-3.5" />
-                Switch to Dedicated Admin Portal (/admin) →
-              </a>
-            </div>
+            <>
+              <div className="mt-3 text-center">
+                <a
+                  href="/download"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 px-3.5 py-1.5 rounded-xl border border-amber-500/30 shadow-sm transition-all"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  Download Android App (.apk) →
+                </a>
+              </div>
+              <div className="mt-4 text-center">
+                <a
+                  href="/admin"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 hover:text-brand-700 dark:text-brand-400 hover:underline bg-brand-50 dark:bg-brand-500/10 px-3 py-1.5 rounded-lg border border-brand-200 dark:border-brand-500/20 transition-all"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  Switch to Dedicated Admin Portal (/admin) →
+                </a>
+              </div>
+            </>
           )}
-
-          {/* Demo Credentials */}
-          <div className="mt-6 p-4 rounded-xl bg-gradient-to-br from-gray-50 to-gray-100/50 dark:from-gray-800/60 dark:to-gray-800/30 border border-gray-200 dark:border-gray-700/50">
-            <div className="flex items-center justify-between mb-3">
-              <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Shield className="w-3.5 h-3.5" />
-                Demo Credentials
-              </p>
-              <a href="/admin" className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline">
-                /admin link
-              </a>
-            </div>
-            <div className="grid grid-cols-1 gap-2 text-xs text-gray-600 dark:text-gray-300">
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-white/60 dark:bg-gray-700/30">
-                <span className="px-2 py-0.5 rounded-md bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-semibold text-[10px] uppercase">Super</span>
-                <span className="truncate">superadmin@smarttransport.com / admin123</span>
-              </div>
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-white/60 dark:bg-gray-700/30">
-                <span className="px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold text-[10px] uppercase">Admin</span>
-                <span className="truncate">admin@greenfield.edu.in / admin123</span>
-              </div>
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-white/60 dark:bg-gray-700/30">
-                <span className="px-2 py-0.5 rounded-md bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300 font-semibold text-[10px] uppercase">Driver</span>
-                <span className="truncate">driver1@greenfield.edu.in / driver123</span>
-              </div>
-              <div className="flex items-center gap-2 p-2 rounded-lg bg-white/60 dark:bg-gray-700/30">
-                <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold text-[10px] uppercase">Parent</span>
-                <span className="truncate">parent1@gmail.com / parent123</span>
-              </div>
-            </div>
-          </div>
 
           {/* Bottom safe area spacer for mobile */}
           <div className="h-6 lg:h-0" style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }} />
