@@ -13,7 +13,7 @@ from sqlalchemy import and_, delete, desc, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.tenant_db import open_tenant_session, resolve_tenant_for_user_id
+from app.core.tenant_db import current_tenant_schema, open_tenant_session, resolve_tenant_for_user_id
 from app.core.security import decode_access_token
 from app.core.firebase_bridge import (
     firestore_commit_writes,
@@ -250,6 +250,105 @@ async def _emit_rider_trip_alerts(
         )
     except Exception:
         pass
+
+
+_second_stop_alerted_trips: set[tuple[str, str, str]] = set()
+
+
+def _is_home_to_college_trip(direction: str | None, trip: Trip | None) -> bool:
+    """Return True when the active trip runs in the Home-to-College (pickup) direction."""
+    if direction and direction.strip():
+        return direction.strip().upper() == "HOME_TO_COLLEGE"
+    if trip is not None:
+        return trip.trip_type != TripType.DROP
+    return False
+
+
+def _has_covered_second_stop(
+    ordered_stop_names: list[str],
+    current_stop_name: str | None,
+    upcoming_stop_name: str | None,
+) -> bool:
+    """Return True once a route has at least 2 stops and the bus has reached/covered stop #2."""
+    norm_stops = [s.strip().lower() for s in ordered_stop_names if s and s.strip()]
+    if len(norm_stops) < 2:
+        return False
+
+    curr = (current_stop_name or "").strip().lower()
+    up = (upcoming_stop_name or "").strip().lower()
+    if not curr and not up:
+        return False
+    # Ignore trip start or approaching/departing stop #1 before stop #2 is reached.
+    if not curr and up == norm_stops[0]:
+        return False
+    if curr == norm_stops[0] and up == norm_stops[1]:
+        return False
+
+    if curr and curr in norm_stops[1:]:
+        return True
+    if up and up in norm_stops[2:]:
+        return True
+    return False
+
+
+async def _maybe_emit_second_stop_route_alert(
+    db: AsyncSession,
+    *,
+    bus: Bus,
+    trip_id: str | None,
+    trip: Trip | None,
+    route_id: str | None,
+    route_name: str | None,
+    direction: str | None,
+    current_stop_name: str | None,
+    upcoming_stop_name: str | None,
+) -> None:
+    """Alert all Students and Staff on the assigned route once stop #2 is covered on Home-to-College."""
+    if not trip_id or not route_id:
+        return
+    if not _is_home_to_college_trip(direction, trip):
+        return
+    if not current_stop_name and not upcoming_stop_name:
+        return
+
+    cache_key = (current_tenant_schema.get() or "public", bus.school_id, trip_id)
+    if cache_key in _second_stop_alerted_trips:
+        return
+
+    stops_rows = (
+        await db.execute(
+            select(RouteStop)
+            .options(selectinload(RouteStop.stop))
+            .where(RouteStop.route_id == route_id)
+            .order_by(RouteStop.sequence_order.asc())
+        )
+    ).scalars().all()
+    ordered_names = [rs.stop.name for rs in stops_rows if rs.stop and rs.stop.name]
+    if not _has_covered_second_stop(ordered_names, current_stop_name, upcoming_stop_name):
+        return
+
+    second_stop_name = ordered_names[1]
+    resolved_route_name = route_name
+    if not resolved_route_name:
+        route_row = await db.get(Route, route_id)
+        if route_row:
+            resolved_route_name = route_row.name
+
+    await _emit_rider_trip_alerts(
+        db=db,
+        bus=bus,
+        trip_id=trip_id,
+        notif_type=NotificationType.BUS_NEAR_STOP,
+        title=f"Bus {bus.bus_number} covered {second_stop_name}",
+        message=(
+            f"Bus {bus.bus_number} has covered 2nd stop ({second_stop_name}) on {resolved_route_name}."
+            if resolved_route_name
+            else f"Bus {bus.bus_number} has covered 2nd stop ({second_stop_name}) on your route."
+        ),
+        route_id=route_id,
+        route_name=resolved_route_name,
+    )
+    _second_stop_alerted_trips.add(cache_key)
 
 
 # ─── REST: Trip Lifecycle ────────────────────────────────────
@@ -834,9 +933,17 @@ async def sync_live_telemetry(
         bus.current_longitude = payload.longitude
     bus.current_speed = max(0.0, payload.speed)
     bus.status = BusStatus.ON_TRIP
-    effective_route_id = payload.route_id or bus.assigned_route_id
+    pg_trip = (
+        await db.get(Trip, payload.trip_id)
+        if payload.trip_id and len(payload.trip_id) <= 36
+        else None
+    )
+    effective_route_id = (
+        payload.route_id
+        or (pg_trip.route_id if pg_trip and pg_trip.route_id else None)
+        or bus.assigned_route_id
+    )
     if payload.event_type == "TRIP_STARTED" and payload.trip_id and len(payload.trip_id) <= 36:
-        pg_trip = await db.get(Trip, payload.trip_id)
         if not pg_trip:
             drv = None
             if current_user.role == UserRole.DRIVER:
@@ -859,16 +966,18 @@ async def sync_live_telemetry(
                 for old_t in stale_active:
                     old_t.status = TripStatus.COMPLETED
                     old_t.ended_at = now_dt
-                db.add(
-                    Trip(
-                        id=payload.trip_id,
-                        bus_id=bus.id,
-                        driver_id=drv.id,
-                        route_id=effective_route_id,
-                        status=TripStatus.IN_PROGRESS,
-                        started_at=now_dt,
-                    )
+                dir_upper = (payload.direction or "").strip().upper()
+                new_trip = Trip(
+                    id=payload.trip_id,
+                    bus_id=bus.id,
+                    driver_id=drv.id,
+                    route_id=effective_route_id,
+                    trip_type=TripType.DROP if dir_upper == "COLLEGE_TO_HOME" else TripType.PICKUP,
+                    status=TripStatus.IN_PROGRESS,
+                    started_at=now_dt,
                 )
+                db.add(new_trip)
+                pg_trip = new_trip
     await db.commit()
 
     if has_coords:
@@ -980,6 +1089,17 @@ async def sync_live_telemetry(
             route_id=effective_route_id,
             route_name=payload.route_name,
         )
+    await _maybe_emit_second_stop_route_alert(
+        db=db,
+        bus=bus,
+        trip_id=payload.trip_id,
+        trip=pg_trip,
+        route_id=effective_route_id,
+        route_name=payload.route_name,
+        direction=payload.direction,
+        current_stop_name=payload.current_stop_name,
+        upcoming_stop_name=payload.upcoming_stop_name,
+    )
     return {"ok": True, "status": "in_progress"}
 
 
@@ -1375,6 +1495,23 @@ async def driver_gps_websocket(websocket: WebSocket, bus_id: str):
                                 # We could broadcast a specific STOP_REACHED event here if we wanted
 
                     await db_session.commit()
+                    if bus and progress and progress.current_stop_index >= 2 and len(ordered_stops) >= 2:
+                        trip_row = await db_session.get(Trip, location.trip_id)
+                        await _maybe_emit_second_stop_route_alert(
+                            db=db_session,
+                            bus=bus,
+                            trip_id=location.trip_id,
+                            trip=trip_row,
+                            route_id=progress.route_id,
+                            route_name=None,
+                            direction=None,
+                            current_stop_name=ordered_stops[1].stop.name if ordered_stops[1].stop else None,
+                            upcoming_stop_name=(
+                                ordered_stops[2].stop.name
+                                if len(ordered_stops) > 2 and ordered_stops[2].stop
+                                else None
+                            ),
+                        )
 
             # Broadcast to all subscribers watching this bus (with route_progress if added)
             await manager.broadcast_location(bus_id, broadcast_data)

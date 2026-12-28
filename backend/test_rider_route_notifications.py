@@ -12,7 +12,7 @@ from app.api.routes.tracking import LiveTelemetrySyncPayload, start_trip, sync_l
 from app.core.database import Base
 from app.core.firebase_sync import sync_all_to_firebase
 from app.core.rider_provisioning import build_rider_template_bytes
-from app.models import Bus, Driver, Notification, Route, School, Staff, Student, User
+from app.models import Bus, BusStop, Driver, Notification, Route, RouteStop, School, Staff, Student, User
 from app.models.enums import BusStatus, NotificationType, RouteStatus, UserRole
 from app.schemas import StaffCreate, StudentCreate, StudentUpdate, TripCreate
 
@@ -251,3 +251,254 @@ class RiderAssignedRouteNotificationTests(unittest.IsolatedAsyncioTestCase):
             ).scalar_one()
             self.assertEqual(staff_row.assigned_route_id, route1.id)
             self.assertEqual(staff_row.assigned_bus_id, bus1.id)
+
+    async def test_home_to_college_notifies_all_route_riders_once_on_second_stop(self):
+        async with self.session_factory() as db:
+            school, admin, route1, route2, bus1, bus2, drv_user, drv = await self._seed_school(db)
+
+            # Seed ordered stops on route1: Stop 1 -> Stop 2 -> Stop 3 -> College
+            stops = [
+                BusStop(school_id=school.id, name="Dwarka Circle", latitude=19.98, longitude=73.79),
+                BusStop(school_id=school.id, name="CBS Stand", latitude=20.00, longitude=73.78),
+                BusStop(school_id=school.id, name="Gangapur Naka", latitude=20.01, longitude=73.76),
+                BusStop(school_id=school.id, name="Sapkal College", latitude=20.02, longitude=73.68),
+            ]
+            # Seed a 2-stop route on route2: Origin -> College
+            r2_stops = [
+                BusStop(school_id=school.id, name="Bytco Point", latitude=19.95, longitude=73.83),
+                BusStop(school_id=school.id, name="Sapkal College Gate", latitude=20.02, longitude=73.68),
+            ]
+            db.add_all(stops + r2_stops)
+            await db.flush()
+
+            for idx, st in enumerate(stops):
+                db.add(RouteStop(route_id=route1.id, stop_id=st.id, sequence_order=idx))
+            for idx, st in enumerate(r2_stops):
+                db.add(RouteStop(route_id=route2.id, stop_id=st.id, sequence_order=idx))
+            await db.commit()
+
+            with (
+                patch("app.api.routes.students.sync_single_user_to_firebase", AsyncMock()),
+                patch("app.api.routes.students.schedule_firebase_sync"),
+                patch("app.api.routes.staff.sync_single_user_to_firebase", AsyncMock()),
+                patch("app.api.routes.staff.schedule_firebase_sync"),
+            ):
+                stu1 = await create_student(
+                    StudentCreate(
+                        full_name="Student Route1",
+                        class_name="TE AI&DS",
+                        assigned_route_id=route1.id,
+                        email="stu_r1@alerts.test",
+                        password="Password123",
+                    ),
+                    db,
+                    admin,
+                )
+                stf1 = await create_staff(
+                    StaffCreate(
+                        full_name="Staff Route1",
+                        assigned_route_id=route1.id,
+                        email="stf_r1@alerts.test",
+                        password="Password123",
+                    ),
+                    db,
+                    admin,
+                )
+                stu2 = await create_student(
+                    StudentCreate(
+                        full_name="Student Route2",
+                        class_name="BE AI&DS",
+                        assigned_route_id=route2.id,
+                        email="stu_r2@alerts.test",
+                        password="Password123",
+                    ),
+                    db,
+                    admin,
+                )
+
+            with (
+                patch("app.api.routes.tracking.sync_live_bus_to_firebase", AsyncMock()),
+                patch("app.api.routes.tracking.is_firebase_configured", return_value=True),
+                patch("app.api.routes.tracking.firestore_commit_writes", AsyncMock()),
+                patch("app.api.routes.tracking.firestore_merge_fields", AsyncMock()),
+                patch("app.api.routes.tracking._dispatch_parent_push", AsyncMock()),
+            ):
+                trip_id = "trip-home-to-clg-1"
+                # 1. Trip started -> 1st notification only (TRIP_STARTED)
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus1.id,
+                        trip_id=trip_id,
+                        event_type="TRIP_STARTED",
+                        status="in_progress",
+                        service_state="active",
+                        route_id=route1.id,
+                        route_name=route1.name,
+                        direction="HOME_TO_COLLEGE",
+                        upcoming_stop_name="Dwarka Circle",
+                    ),
+                    db,
+                    drv_user,
+                )
+                t_notifs = (
+                    await db.execute(select(Notification).where(Notification.trip_id == trip_id))
+                ).scalars().all()
+                self.assertEqual(len(t_notifs), 2)
+                self.assertEqual({n.user_id for n in t_notifs}, {stu1.user_id, stf1.user_id})
+                self.assertTrue(all(n.type == NotificationType.TRIP_STARTED for n in t_notifs))
+
+                # 2. Stop #1 covered -> STILL no 2nd notification
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus1.id,
+                        trip_id=trip_id,
+                        event_type="LOCATION_UPDATE",
+                        status="in_progress",
+                        service_state="active",
+                        direction="HOME_TO_COLLEGE",
+                        route_name=route1.name,
+                        current_stop_name="Dwarka Circle",
+                        upcoming_stop_name="CBS Stand",
+                    ),
+                    db,
+                    drv_user,
+                )
+                t_notifs = (
+                    await db.execute(select(Notification).where(Notification.trip_id == trip_id))
+                ).scalars().all()
+                self.assertEqual(len(t_notifs), 2)
+
+                # 3. Stop #2 (CBS Stand) covered -> 2nd notification sent to all route1 Student & Staff
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus1.id,
+                        trip_id=trip_id,
+                        event_type="LOCATION_UPDATE",
+                        status="in_progress",
+                        service_state="active",
+                        direction="HOME_TO_COLLEGE",
+                        route_name=route1.name,
+                        current_stop_name="CBS Stand",
+                        upcoming_stop_name="Gangapur Naka",
+                    ),
+                    db,
+                    drv_user,
+                )
+                t_notifs = (
+                    await db.execute(select(Notification).where(Notification.trip_id == trip_id))
+                ).scalars().all()
+                stop2_notifs = [n for n in t_notifs if n.type == NotificationType.BUS_NEAR_STOP]
+                self.assertEqual({n.user_id for n in stop2_notifs}, {stu1.user_id, stf1.user_id})
+                self.assertTrue(all("CBS Stand" in n.title for n in stop2_notifs))
+
+                # 4. Subsequent pings at Stop #2 and Stop #3 do NOT duplicate notifications
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus1.id,
+                        trip_id=trip_id,
+                        event_type="LOCATION_UPDATE",
+                        status="in_progress",
+                        service_state="active",
+                        direction="HOME_TO_COLLEGE",
+                        route_name=route1.name,
+                        current_stop_name="Gangapur Naka",
+                        upcoming_stop_name="Sapkal College",
+                    ),
+                    db,
+                    drv_user,
+                )
+                t_notifs_after = (
+                    await db.execute(select(Notification).where(Notification.trip_id == trip_id))
+                ).scalars().all()
+                self.assertEqual(len(t_notifs_after), 4)
+
+                # 5. COLLEGE_TO_HOME must NOT trigger the Home-to-College 2nd-stop alert
+                drop_trip_id = "trip-clg-to-home-1"
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus1.id,
+                        trip_id=drop_trip_id,
+                        event_type="TRIP_STARTED",
+                        status="in_progress",
+                        service_state="active",
+                        route_id=route1.id,
+                        route_name=route1.name,
+                        direction="COLLEGE_TO_HOME",
+                        upcoming_stop_name="Sapkal College",
+                    ),
+                    db,
+                    drv_user,
+                )
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus1.id,
+                        trip_id=drop_trip_id,
+                        event_type="LOCATION_UPDATE",
+                        status="in_progress",
+                        service_state="active",
+                        direction="COLLEGE_TO_HOME",
+                        route_name=route1.name,
+                        current_stop_name="Gangapur Naka",
+                        upcoming_stop_name="CBS Stand",
+                    ),
+                    db,
+                    drv_user,
+                )
+                drop_notifs = (
+                    await db.execute(select(Notification).where(Notification.trip_id == drop_trip_id))
+                ).scalars().all()
+                self.assertEqual(len(drop_notifs), 2)
+                self.assertTrue(all(n.type == NotificationType.TRIP_STARTED for n in drop_notifs))
+
+                # 6. 2-stop route on HOME_TO_COLLEGE still triggers when Stop #2 covered (upcoming=None)
+                drv2_user = User(
+                    email="driver2@alerts.test",
+                    full_name="Driver Suresh",
+                    password_hash="-",
+                    role=UserRole.DRIVER,
+                    school_id=school.id,
+                )
+                db.add(drv2_user)
+                await db.flush()
+                db.add(Driver(user_id=drv2_user.id, assigned_bus_id=bus2.id))
+                await db.commit()
+
+                r2_trip_id = "trip-two-stop-r2"
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus2.id,
+                        trip_id=r2_trip_id,
+                        event_type="TRIP_STARTED",
+                        status="in_progress",
+                        service_state="active",
+                        route_id=route2.id,
+                        route_name=route2.name,
+                        direction="HOME_TO_COLLEGE",
+                        upcoming_stop_name="Bytco Point",
+                    ),
+                    db,
+                    drv2_user,
+                )
+                await sync_live_telemetry(
+                    LiveTelemetrySyncPayload(
+                        bus_id=bus2.id,
+                        trip_id=r2_trip_id,
+                        event_type="LOCATION_UPDATE",
+                        status="in_progress",
+                        service_state="active",
+                        direction="HOME_TO_COLLEGE",
+                        route_name=route2.name,
+                        current_stop_name="Sapkal College Gate",
+                        upcoming_stop_name=None,
+                    ),
+                    db,
+                    drv2_user,
+                )
+                r2_notifs = (
+                    await db.execute(select(Notification).where(Notification.trip_id == r2_trip_id))
+                ).scalars().all()
+                self.assertEqual(
+                    {n.type for n in r2_notifs},
+                    {NotificationType.TRIP_STARTED, NotificationType.BUS_NEAR_STOP},
+                )
+                self.assertEqual({n.user_id for n in r2_notifs}, {stu2.user_id})
