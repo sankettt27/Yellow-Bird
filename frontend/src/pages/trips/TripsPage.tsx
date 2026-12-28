@@ -206,8 +206,9 @@ function TripDetailModal({ trip, onClose }: { trip: TripItem; onClose: () => voi
   }, [isPlaying, locations.length, speedMultiplier]);
 
   // Haversine distance fallback if trip.distance_km is 0
-  const distanceKm = trip.distance_km > 0
-    ? trip.distance_km
+  const serverDistance = data?.distance_km ?? trip.distance_km ?? 0;
+  const distanceKm = serverDistance > 0
+    ? serverDistance
     : calculateDistanceKm(locations);
 
   // Speed stats

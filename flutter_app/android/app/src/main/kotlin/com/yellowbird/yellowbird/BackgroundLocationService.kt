@@ -156,6 +156,7 @@ class BackgroundLocationService : Service() {
     @Volatile private var lastAccuracy: Double = 0.0
     @Volatile private var lastGpsAtMs: Long = 0L
     @Volatile private var lastPublishedCaptureMs: Long = 0L
+    @Volatile private var lastHistoryLoggedMs: Long = 0L
     @Volatile private var hasValidFix: Boolean = false
     private var locationProviderReceiver: BroadcastReceiver? = null
 
@@ -249,6 +250,7 @@ class BackgroundLocationService : Service() {
             // Clear stale coordinates/timestamps from any previous trip so phantom
             // cached fixes never trigger speed/ping increments on trip start.
             lastPublishedCaptureMs = 0L
+            lastHistoryLoggedMs = 0L
             lastAccuracy = 0.0
             lastGpsAtMs = 0L
             hasValidFix = false
@@ -536,6 +538,15 @@ class BackgroundLocationService : Service() {
             if (recordedAtMs > lastPublishedCaptureMs) {
                 lastPublishedCaptureMs = recordedAtMs
                 prefs.edit().putLong("last_published_capture_ms", lastPublishedCaptureMs).apply()
+            }
+            if (lastHistoryLoggedMs == 0L || (recordedAtMs - lastHistoryLoggedMs) >= 4000L) {
+                val histBody = JSONObject().apply {
+                    put(recordedAtMs.toString(), JSONObject(payloadJson))
+                }.toString()
+                val histEndpoint = "${trimSlash(rtdbUrl)}/bus_history/$busId.json"
+                if (httpPatchWithRefresh(histEndpoint, histBody)) {
+                    lastHistoryLoggedMs = recordedAtMs
+                }
             }
             recordHeartbeatSuccess(System.currentTimeMillis())
         } else {

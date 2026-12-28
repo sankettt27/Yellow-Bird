@@ -8,6 +8,7 @@ Provides:
 """
 
 import base64
+from datetime import datetime, timezone
 import json
 import logging
 import math
@@ -978,6 +979,104 @@ async def read_rtdb_live_buses() -> dict[str, dict[str, Any]]:
     except Exception as exc:
         logger.warning("RTDB live_buses read warning: %s", exc)
     return {}
+
+
+async def read_rtdb_bus_history(
+    bus_id: str,
+    *,
+    trip_id: str | None = None,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Fetch chronological GPS history points for a bus from Firebase RTDB `bus_history/{bus_id}`
+    filtered by matching trip_id (when present) and/or timestamp bounds.
+    """
+    if not bus_id:
+        return []
+    sa = _load_service_account()
+    access_token = await _get_google_access_token() if sa else None
+    rtdb_base = (get_settings().FIREBASE_RTDB_URL or "").strip().rstrip("/")
+    if not sa or not access_token or not rtdb_base:
+        return []
+
+    params: dict[str, str] | None = None
+    if start_ms is not None and end_ms is not None and start_ms <= end_ms:
+        params = {
+            "orderBy": '"$key"',
+            "startAt": f'"{start_ms}"',
+            "endAt": f'"{end_ms}"',
+        }
+
+    raw: Any = None
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.get(
+                f"{rtdb_base}/bus_history/{bus_id}.json",
+                params=params,
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if res.status_code != 200 and params is not None:
+                res = await client.get(
+                    f"{rtdb_base}/bus_history/{bus_id}.json",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+            if res.status_code == 200:
+                raw = res.json()
+    except Exception as exc:
+        logger.warning("RTDB bus_history read warning (%s): %s", bus_id, exc)
+        return []
+
+    if not isinstance(raw, dict):
+        return []
+
+    points: list[dict[str, Any]] = []
+    for key_str, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        lat = entry.get("latitude")
+        lng = entry.get("longitude")
+        if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+            continue
+        if lat == 0 and lng == 0:
+            continue
+
+        entry_trip_id = str(entry.get("trip_id") or "").strip()
+        ts_raw = entry.get("updated_at_ms") or entry.get("recorded_at_ms") or entry.get("heartbeat_at_ms")
+        try:
+            ts_ms = int(float(ts_raw)) if ts_raw is not None else int(float(key_str))
+        except (TypeError, ValueError):
+            ts_ms = 0
+
+        if trip_id and entry_trip_id:
+            if entry_trip_id != trip_id:
+                continue
+        elif start_ms is not None and end_ms is not None and ts_ms > 0:
+            if ts_ms < start_ms or ts_ms > end_ms:
+                continue
+
+        recorded_dt = (
+            datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+            if ts_ms > 0
+            else datetime.now(timezone.utc)
+        )
+        points.append(
+            {
+                "id": f"rtdb-{key_str}",
+                "trip_id": trip_id or entry_trip_id,
+                "latitude": float(lat),
+                "longitude": float(lng),
+                "speed": max(0.0, float(entry.get("speed") or 0.0)),
+                "heading": float(entry.get("heading") or 0.0),
+                "accuracy": float(entry.get("accuracy") or 0.0),
+                "ts_ms": ts_ms,
+                "recorded_dt": recorded_dt,
+                "recorded_at": recorded_dt.isoformat(),
+            }
+        )
+
+    points.sort(key=lambda p: (p["ts_ms"], p["id"]))
+    return points
 
 
 async def firestore_query_active_route_trips(

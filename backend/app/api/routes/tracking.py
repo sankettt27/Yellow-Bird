@@ -20,6 +20,7 @@ from app.core.firebase_bridge import (
     firestore_list_collection,
     firestore_merge_fields,
     is_firebase_configured,
+    read_rtdb_bus_history,
     read_rtdb_live_buses,
     send_fcm_push,
     sync_bus_status_to_firestore,
@@ -549,6 +550,7 @@ async def end_trip(
 
     trip.status = TripStatus.COMPLETED
     trip.ended_at = datetime.now(timezone.utc)
+    await _backfill_trip_locations_from_rtdb(db, trip)
 
     # Reset bus status
     bus_result = await db.execute(select(Bus).where(Bus.id == trip.bus_id))
@@ -820,6 +822,209 @@ async def get_active_trips(
     return list(items_by_bus.values())
 
 
+def _utc_dt(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _recompute_trip_stats(trip: Trip, locations: list[TripLocation]) -> None:
+    """Compute distance_km and positive-speed avg_speed_kmh across ordered locations."""
+    if not locations:
+        return
+    ordered = sorted(locations, key=lambda item: _utc_dt(item.recorded_at))
+    total_km = 0.0
+    for i in range(1, len(ordered)):
+        seg_km = haversine_distance(
+            ordered[i - 1].latitude,
+            ordered[i - 1].longitude,
+            ordered[i].latitude,
+            ordered[i].longitude,
+        )
+        if 0.0 < seg_km < 5.0:
+            total_km += seg_km
+    moving = [float(loc.speed) for loc in ordered if (loc.speed or 0.0) > 0.0]
+    trip.distance_km = round(total_km, 3)
+    trip.avg_speed_kmh = round(sum(moving) / len(moving), 1) if moving else 0.0
+
+
+async def _ensure_live_sync_trip(
+    db: AsyncSession,
+    *,
+    trip_id: str,
+    bus: Bus,
+    effective_route_id: str | None,
+    direction: str | None,
+    now_dt: datetime,
+    current_user: User,
+) -> Trip | None:
+    if not trip_id or len(trip_id) > 36:
+        return None
+    pg_trip = await db.get(Trip, trip_id)
+    if pg_trip is not None:
+        return pg_trip
+
+    drv = None
+    if current_user.role == UserRole.DRIVER:
+        drv = (
+            await db.execute(select(Driver).where(Driver.user_id == current_user.id))
+        ).scalar_one_or_none()
+    if not drv:
+        drv = (
+            await db.execute(select(Driver).where(Driver.assigned_bus_id == bus.id))
+        ).scalar_one_or_none()
+    if not drv:
+        return None
+
+    stale_active = (
+        await db.execute(
+            select(Trip).where(
+                Trip.driver_id == drv.id,
+                Trip.status == TripStatus.IN_PROGRESS,
+            )
+        )
+    ).scalars().all()
+    for old_t in stale_active:
+        old_t.status = TripStatus.COMPLETED
+        old_t.ended_at = now_dt
+
+    dir_upper = (direction or "").strip().upper()
+    new_trip = Trip(
+        id=trip_id,
+        bus_id=bus.id,
+        driver_id=drv.id,
+        route_id=effective_route_id,
+        trip_type=TripType.DROP if dir_upper == "COLLEGE_TO_HOME" else TripType.PICKUP,
+        status=TripStatus.IN_PROGRESS,
+        started_at=now_dt,
+    )
+    db.add(new_trip)
+    await db.flush()
+    return new_trip
+
+
+async def _record_live_sync_location(
+    db: AsyncSession,
+    *,
+    pg_trip: Trip,
+    latitude: float,
+    longitude: float,
+    speed: float,
+    heading: float,
+    accuracy: float,
+    recorded_dt: datetime,
+) -> bool:
+    if pg_trip.status != TripStatus.IN_PROGRESS:
+        return False
+
+    last_loc = (
+        await db.execute(
+            select(TripLocation)
+            .where(TripLocation.trip_id == pg_trip.id)
+            .order_by(desc(TripLocation.recorded_at))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    delta_km = 0.0
+    if last_loc is not None:
+        delta_km = haversine_distance(
+            last_loc.latitude,
+            last_loc.longitude,
+            latitude,
+            longitude,
+        )
+        dt_sec = abs((recorded_dt - _utc_dt(last_loc.recorded_at)).total_seconds())
+        if dt_sec < 1.5 and delta_km < 0.005:
+            return False
+
+    if 0.0 < delta_km < 5.0:
+        pg_trip.distance_km = round(float(pg_trip.distance_km or 0.0) + delta_km, 3)
+
+    loc_row = TripLocation(
+        trip_id=pg_trip.id,
+        latitude=latitude,
+        longitude=longitude,
+        speed=max(0.0, speed),
+        heading=heading,
+        accuracy=accuracy,
+        recorded_at=recorded_dt,
+    )
+    db.add(loc_row)
+    await db.flush()
+
+    avg_res = await db.execute(
+        select(func.avg(TripLocation.speed)).where(
+            TripLocation.trip_id == pg_trip.id,
+            TripLocation.speed > 0.0,
+        )
+    )
+    avg_spd = avg_res.scalar()
+    if avg_spd is not None:
+        pg_trip.avg_speed_kmh = round(float(avg_spd), 1)
+    return True
+
+
+async def _backfill_trip_locations_from_rtdb(
+    db: AsyncSession,
+    trip: Trip,
+) -> list[TripLocation]:
+    """Import any missing background/offline RTDB GPS history points into PostgreSQL."""
+    existing = (
+        await db.execute(
+            select(TripLocation)
+            .where(TripLocation.trip_id == trip.id)
+            .order_by(TripLocation.recorded_at.asc())
+        )
+    ).scalars().all()
+    if not trip.bus_id or not is_firebase_configured():
+        return list(existing)
+
+    start_ms = (
+        int(_utc_dt(trip.started_at).timestamp() * 1000) - 60_000
+        if trip.started_at
+        else None
+    )
+    end_ref = trip.ended_at or datetime.now(timezone.utc)
+    end_ms = int(_utc_dt(end_ref).timestamp() * 1000) + 60_000
+
+    rtdb_points = await read_rtdb_bus_history(
+        trip.bus_id,
+        trip_id=trip.id,
+        start_ms=start_ms,
+        end_ms=end_ms,
+    )
+    if not rtdb_points:
+        return list(existing)
+
+    existing_ts_ms = {
+        int(_utc_dt(loc.recorded_at).timestamp() * 1000) for loc in existing
+    }
+    added = False
+    for pt in rtdb_points:
+        pt_ms = int(pt.get("ts_ms") or 0)
+        if pt_ms and any(abs(pt_ms - e_ms) < 1500 for e_ms in existing_ts_ms):
+            continue
+        loc = TripLocation(
+            trip_id=trip.id,
+            latitude=float(pt["latitude"]),
+            longitude=float(pt["longitude"]),
+            speed=max(0.0, float(pt.get("speed") or 0.0)),
+            heading=float(pt.get("heading") or 0.0),
+            accuracy=float(pt.get("accuracy") or 0.0),
+            recorded_at=pt["recorded_dt"],
+        )
+        db.add(loc)
+        existing.append(loc)
+        if pt_ms:
+            existing_ts_ms.add(pt_ms)
+        added = True
+
+    if added:
+        existing.sort(key=lambda item: _utc_dt(item.recorded_at))
+        _recompute_trip_stats(trip, existing)
+        await db.flush()
+    return list(existing)
+
+
 class LiveTelemetrySyncPayload(BaseModel):
     bus_id: str = Field(..., min_length=1)
     trip_id: str | None = None
@@ -877,9 +1082,11 @@ async def sync_live_telemetry(
         pg_trip = None
         if payload.trip_id and len(payload.trip_id) <= 36:
             pg_trip = await db.get(Trip, payload.trip_id)
-            if pg_trip and pg_trip.status == TripStatus.IN_PROGRESS:
-                pg_trip.status = TripStatus.COMPLETED
-                pg_trip.ended_at = now_dt
+            if pg_trip:
+                if pg_trip.status == TripStatus.IN_PROGRESS:
+                    pg_trip.status = TripStatus.COMPLETED
+                    pg_trip.ended_at = now_dt
+                await _backfill_trip_locations_from_rtdb(db, pg_trip)
         ended_route_id = payload.route_id or (pg_trip.route_id if pg_trip else None) or bus.assigned_route_id
         await db.commit()
         manager.clear_location(bus.id)
@@ -943,41 +1150,37 @@ async def sync_live_telemetry(
         or (pg_trip.route_id if pg_trip and pg_trip.route_id else None)
         or bus.assigned_route_id
     )
-    if payload.event_type == "TRIP_STARTED" and payload.trip_id and len(payload.trip_id) <= 36:
-        if not pg_trip:
-            drv = None
-            if current_user.role == UserRole.DRIVER:
-                drv = (
-                    await db.execute(select(Driver).where(Driver.user_id == current_user.id))
-                ).scalar_one_or_none()
-            if not drv:
-                drv = (
-                    await db.execute(select(Driver).where(Driver.assigned_bus_id == bus.id))
-                ).scalar_one_or_none()
-            if drv:
-                stale_active = (
-                    await db.execute(
-                        select(Trip).where(
-                            Trip.driver_id == drv.id,
-                            Trip.status == TripStatus.IN_PROGRESS,
-                        )
-                    )
-                ).scalars().all()
-                for old_t in stale_active:
-                    old_t.status = TripStatus.COMPLETED
-                    old_t.ended_at = now_dt
-                dir_upper = (payload.direction or "").strip().upper()
-                new_trip = Trip(
-                    id=payload.trip_id,
-                    bus_id=bus.id,
-                    driver_id=drv.id,
-                    route_id=effective_route_id,
-                    trip_type=TripType.DROP if dir_upper == "COLLEGE_TO_HOME" else TripType.PICKUP,
-                    status=TripStatus.IN_PROGRESS,
-                    started_at=now_dt,
-                )
-                db.add(new_trip)
-                pg_trip = new_trip
+    if (
+        not pg_trip
+        and payload.trip_id
+        and len(payload.trip_id) <= 36
+        and (payload.event_type == "TRIP_STARTED" or (payload.event_type == "LOCATION_UPDATE" and has_coords))
+    ):
+        pg_trip = await _ensure_live_sync_trip(
+            db,
+            trip_id=payload.trip_id,
+            bus=bus,
+            effective_route_id=effective_route_id,
+            direction=payload.direction,
+            now_dt=now_dt,
+            current_user=current_user,
+        )
+    if pg_trip and has_coords:
+        recorded_dt = (
+            datetime.fromtimestamp(payload.timestamp_ms / 1000.0, tz=timezone.utc)
+            if payload.timestamp_ms and payload.timestamp_ms > 0
+            else now_dt
+        )
+        await _record_live_sync_location(
+            db,
+            pg_trip=pg_trip,
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            speed=payload.speed,
+            heading=payload.heading,
+            accuracy=payload.accuracy,
+            recorded_dt=recorded_dt,
+        )
     await db.commit()
 
     if has_coords:
@@ -1283,10 +1486,17 @@ async def get_trip(
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
 
+    locations = list(trip.locations)
+    needs_commit = False
+    if len(locations) < 2:
+        prev_len = len(locations)
+        locations = await _backfill_trip_locations_from_rtdb(db, trip)
+        needs_commit = len(locations) > prev_len
+
     data = TripResponse.model_validate(trip).model_dump()
     data["bus_number"] = trip.bus.bus_number if trip.bus else None
     data["driver_name"] = trip.driver.user.full_name if trip.driver and trip.driver.user else None
-    data["location_count"] = len(trip.locations)
+    data["location_count"] = len(locations)
     data["locations"] = [
         {
             "id": loc.id,
@@ -1298,8 +1508,10 @@ async def get_trip(
             "accuracy": loc.accuracy,
             "recorded_at": loc.recorded_at.isoformat(),
         }
-        for loc in trip.locations
+        for loc in sorted(locations, key=lambda item: _utc_dt(item.recorded_at))
     ]
+    if needs_commit:
+        await db.commit()
     return data
 
 
