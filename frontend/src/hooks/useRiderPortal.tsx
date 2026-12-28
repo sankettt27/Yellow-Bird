@@ -15,9 +15,11 @@ import {
   type ReactNode,
 } from 'react';
 import toast from 'react-hot-toast';
+import { Bus, CheckCircle2, Navigation } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import {
   buildInitialTimeline,
+  ensureRiderServiceWorker,
   fetchCampusOverview,
   fetchCampusRoutes,
   fetchDirectionalGeometry,
@@ -28,6 +30,7 @@ import {
   markAllRiderNotificationsRead,
   markRiderNotificationRead,
   refreshCampusDirectoryFromBackend,
+  registerWebPushTokenIfSupported,
   showBrowserPopupNotification,
   watchBusTelemetry,
   watchCampusBuses,
@@ -262,10 +265,59 @@ export function RiderPortalProvider({ children }: { children: ReactNode }) {
       if (seenAlertIdsRef.current.has(item.id)) continue;
       seenAlertIdsRef.current.add(item.id);
       if (!item.isRead && item.createdAt.getTime() >= freshCutoff) {
-        toast.success(`${item.title}: ${item.message}`, {
-          id: `yb-alert-${item.id}`,
-          duration: 6000,
-        });
+        const isStart = item.type === 'trip_started';
+        const isEnd = item.type === 'trip_ended';
+        toast.custom(
+          (t) => (
+            <div
+              className={`${
+                t.visible ? 'animate-in fade-in slide-in-from-top-2' : 'opacity-0'
+              } pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-2xl border border-[#F9D66F] bg-[#FFF9E8] p-3.5 shadow-lg transition-all`}
+            >
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  isStart
+                    ? 'bg-[#DCFCE7] text-[#15803D]'
+                    : isEnd
+                      ? 'bg-[#E9EFE6] text-[#162F2B]'
+                      : 'bg-[#FEF3C7] text-[#B45309]'
+                }`}
+              >
+                {isStart ? (
+                  <Navigation className="h-4 w-4" />
+                ) : isEnd ? (
+                  <CheckCircle2 className="h-4 w-4" />
+                ) : (
+                  <Bus className="h-4 w-4" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] font-extrabold text-[#162F2B] leading-snug">
+                  {item.title}
+                </p>
+                {item.message && (
+                  <p className="mt-0.5 text-xs leading-relaxed text-[#52645F]">
+                    {item.message}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  toast.dismiss(t.id);
+                  void markRiderNotificationRead(item.id);
+                }}
+                className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-bold text-[#126548] hover:bg-white/70"
+              >
+                OK
+              </button>
+            </div>
+          ),
+          {
+            id: `yb-alert-${item.id}`,
+            duration: 6500,
+          },
+        );
         void showBrowserPopupNotification(
           item.title,
           item.message,
@@ -564,10 +616,15 @@ export function RiderPortalProvider({ children }: { children: ReactNode }) {
 
   const resolvedSchoolId = profile?.schoolId || user?.school_id || '';
 
-  // Initial load once per signed-in user
+  // Initial load & service worker registration once per signed-in user
   useEffect(() => {
     if (!user?.id) return;
     void refreshAll();
+    void ensureRiderServiceWorker().then(() => {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        void registerWebPushTokenIfSupported(user.id);
+      }
+    });
   }, [user?.id, refreshAll]);
 
   // Firestore & RTDB listeners + 15s GPS staleness check

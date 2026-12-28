@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import {
   ArrowRight,
   Bus,
@@ -202,8 +203,8 @@ export function RiderHomeTab() {
       onClick={onTap}
       disabled={!onTap}
       className={cn(
-        'flex min-h-[64px] w-full items-center gap-3 border-b border-[#DFE4DE] py-3 text-left transition last:border-b-0',
-        onTap ? 'hover:bg-[#F3F5F2]/60 active:bg-[#EDF1ED]' : 'opacity-60 cursor-default',
+        'flex min-h-[64px] w-full items-center gap-3 border-b border-[#DFE4DE] py-3 text-left transition-all duration-150 last:border-b-0',
+        onTap ? 'hover:bg-[#F3F5F2]/60 active:scale-[0.985] active:bg-[#EDF1ED]' : 'opacity-60 cursor-default',
       )}
     >
       {badgeText ? (
@@ -381,7 +382,7 @@ export function RiderHomeTab() {
         )}
       </div>
 
-      {/* Segmented Switch */}
+      {/* Segmented Switch with smooth animated pill */}
       <div className="grid grid-cols-3 rounded-[13px] bg-[#EEF1ED] p-1">
         {(
           [
@@ -397,13 +398,18 @@ export function RiderHomeTab() {
               type="button"
               onClick={() => setSection(tab.id)}
               className={cn(
-                'min-h-[40px] rounded-[10px] px-2 text-[13px] transition-all',
-                active
-                  ? 'bg-white font-bold text-[#162F2B] shadow-sm'
-                  : 'font-semibold text-[#52645F]',
+                'relative min-h-[40px] rounded-[10px] px-2 text-[13px] transition-colors duration-150',
+                active ? 'font-bold text-[#162F2B]' : 'font-semibold text-[#52645F]',
               )}
             >
-              {tab.label}
+              {active && (
+                <motion.span
+                  layoutId="skh-home-segment-pill"
+                  className="absolute inset-0 rounded-[10px] bg-white shadow-sm"
+                  transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                />
+              )}
+              <span className="relative z-10">{tab.label}</span>
             </button>
           );
         })}
@@ -411,10 +417,10 @@ export function RiderHomeTab() {
 
       {/* Content */}
       {isLoading && liveCount === 0 && campusBuses.length === 0 && campusRoutes.length === 0 ? (
-        <div className="rounded-2xl border border-[#DFE4DE] bg-[#F3F5F2]/50 px-4 py-10 text-center">
-          <div className="mx-auto mb-3 h-7 w-7 animate-spin rounded-full border-2 border-[#F7C948] border-t-[#162F2B]" />
-          <p className="text-sm font-bold text-[#162F2B]">Loading Buses</p>
-          <p className="mt-1 text-xs text-[#52645F]">Checking active trips and routes...</p>
+        <div className="space-y-3 animate-pulse">
+          <div className="h-44 rounded-[20px] bg-[#E8ECE8]" />
+          <div className="h-16 rounded-xl bg-[#F3F5F2]" />
+          <div className="h-16 rounded-xl bg-[#F3F5F2]" />
         </div>
       ) : loadError && liveCount === 0 && campusBuses.length === 0 && campusRoutes.length === 0 ? (
         <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-8 text-center">

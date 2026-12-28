@@ -1190,6 +1190,17 @@ async function resolveBackendOrFirebaseToken(): Promise<string> {
   return '';
 }
 
+export async function ensureRiderServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    return await navigator.serviceWorker.register('/sw.js');
+  } catch {
+    return null;
+  }
+}
+
 export async function registerWebPushTokenIfSupported(userId: string): Promise<boolean> {
   if (!userId || typeof window === 'undefined' || !('Notification' in window)) {
     return false;
@@ -1198,23 +1209,23 @@ export async function registerWebPushTokenIfSupported(userId: string): Promise<b
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') return false;
   }
+  const swReg = await ensureRiderServiceWorker();
   try {
     const { getMessaging, getToken, isSupported } = await import('firebase/messaging');
     const supported = await isSupported();
-    if (!supported) return false;
-    const swReg = await navigator.serviceWorker?.register('/sw.js');
+    if (!supported) return true; // Foreground / ServiceWorker local popups work cleanly
     const messaging = getMessaging(auth.app);
     const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
     if (!vapidKey) {
-      return true; // Local / foreground browser notifications enabled cleanly
+      return true;
     }
     const fcmToken = await getToken(messaging, {
       vapidKey,
-      serviceWorkerRegistration: swReg,
+      serviceWorkerRegistration: swReg || undefined,
     });
     if (fcmToken) {
       await setDoc(
-        doc(db, 'fcm_tokens', `${userId}_ios_web`),
+        doc(db, 'fcm_tokens', `${userId}_web`),
         {
           user_id: userId,
           token: fcmToken,
@@ -1248,14 +1259,26 @@ export async function showBrowserPopupNotification(
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
   try {
-    const swReg = await navigator.serviceWorker?.getRegistration();
-    if (swReg && swReg.active) {
-      swReg.active.postMessage({
-        type: 'SHOW_NOTIFICATION',
-        title,
+    const swReg =
+      (await navigator.serviceWorker?.getRegistration()) || (await ensureRiderServiceWorker());
+    if (swReg) {
+      if (swReg.active) {
+        swReg.active.postMessage({
+          type: 'SHOW_NOTIFICATION',
+          title,
+          body,
+          tag: tag || 'skh-transit-alert',
+          icon: '/bus-icon-192.png',
+          url: '/rider/tracking',
+        });
+        return;
+      }
+      await swReg.showNotification(title, {
         body,
-        tag: tag || 'skh-transit-alert',
         icon: '/bus-icon-192.png',
+        badge: '/bus-icon.png',
+        tag: tag || 'skh-transit-alert',
+        data: { url: '/rider/tracking' },
       });
       return;
     }
@@ -1265,6 +1288,6 @@ export async function showBrowserPopupNotification(
       tag: tag || 'skh-transit-alert',
     });
   } catch {
-    // Ignore if browser restricts direct Notification constructor (e.g. iOS non-SW)
+    // Ignore if browser blocks direct Notification constructor
   }
 }

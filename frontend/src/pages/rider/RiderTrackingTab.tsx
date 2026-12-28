@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import { MapContainer, Marker, Polyline, TileLayer, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -22,23 +23,34 @@ type DetailTab = 'map' | 'stops';
 function MapCameraSync({
   center,
   recenterSignal,
+  followLive,
 }: {
   center: [number, number];
   recenterSignal: number;
+  followLive: boolean;
 }) {
   const map = useMap();
   const initializedRef = useRef(false);
+  const lastCenterRef = useRef<string>('');
 
   useEffect(() => {
+    const key = `${center[0].toFixed(5)},${center[1].toFixed(5)}`;
     if (!initializedRef.current) {
       initializedRef.current = true;
+      lastCenterRef.current = key;
       map.setView(center, 14.5);
       return;
     }
     if (recenterSignal > 0) {
+      lastCenterRef.current = key;
       map.flyTo(center, 15.5, { animate: true, duration: 0.7 });
+      return;
     }
-  }, [map, center, recenterSignal]);
+    if (followLive && key !== lastCenterRef.current) {
+      lastCenterRef.current = key;
+      map.panTo(center, { animate: true, duration: 0.85, easeLinearity: 0.25 });
+    }
+  }, [map, center, recenterSignal, followLive]);
 
   return null;
 }
@@ -69,12 +81,16 @@ function createBusSymbolIcon(busNumber: string, heading: number, isMoving: boole
   const arrow = isMoving
     ? `<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%) rotate(${heading}deg);width:12px;height:12px;display:flex;align-items:center;justify-content:center;"><div style="width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:8px solid #162F2B;"></div></div>`
     : '';
+  const pulse = isMoving
+    ? `<div style="position:absolute;inset:-4px;border-radius:999px;background:rgba(247,201,72,0.38);" class="animate-ping"></div>`
+    : '';
   return L.divIcon({
     html: `
       <div style="display:flex;flex-direction:column;align-items:center;position:relative;">
         <div style="position:relative;width:44px;height:44px;border-radius:999px;background:rgba(247,201,72,0.28);display:flex;align-items:center;justify-content:center;">
+          ${pulse}
           ${arrow}
-          <div style="width:36px;height:36px;border-radius:999px;background:#F7C948;border:2.5px solid #162F2B;padding:4px;box-shadow:0 3px 10px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;">
+          <div style="position:relative;z-index:2;width:36px;height:36px;border-radius:999px;background:#F7C948;border:2.5px solid #162F2B;padding:4px;box-shadow:0 3px 10px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;">
             <img src="/bus-icon.png" alt="Bus" style="width:100%;height:100%;object-fit:contain;" />
           </div>
         </div>
@@ -288,31 +304,41 @@ export function RiderTrackingTab() {
         <div className="shrink-0 pt-1">{headerBadge}</div>
       </div>
 
-      {/* Map | Stops Toggle */}
+      {/* Map | Stops Toggle with smooth spring pill */}
       <div className="grid grid-cols-2 rounded-[13px] bg-[#EEF1ED] p-1">
         <button
           type="button"
           onClick={() => setActiveTab('map')}
           className={cn(
-            'min-h-[40px] rounded-[10px] text-[13.5px] transition-all',
-            activeTab === 'map'
-              ? 'bg-white font-bold text-[#162F2B] shadow-sm'
-              : 'font-semibold text-[#52645F]',
+            'relative min-h-[40px] rounded-[10px] text-[13.5px] transition-colors duration-150',
+            activeTab === 'map' ? 'font-bold text-[#162F2B]' : 'font-semibold text-[#52645F]',
           )}
         >
-          Map
+          {activeTab === 'map' && (
+            <motion.span
+              layoutId="skh-tracking-segment-pill"
+              className="absolute inset-0 rounded-[10px] bg-white shadow-sm"
+              transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+            />
+          )}
+          <span className="relative z-10">Map</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('stops')}
           className={cn(
-            'min-h-[40px] rounded-[10px] text-[13.5px] transition-all',
-            activeTab === 'stops'
-              ? 'bg-white font-bold text-[#162F2B] shadow-sm'
-              : 'font-semibold text-[#52645F]',
+            'relative min-h-[40px] rounded-[10px] text-[13.5px] transition-colors duration-150',
+            activeTab === 'stops' ? 'font-bold text-[#162F2B]' : 'font-semibold text-[#52645F]',
           )}
         >
-          Stops ({timeline.length})
+          {activeTab === 'stops' && (
+            <motion.span
+              layoutId="skh-tracking-segment-pill"
+              className="absolute inset-0 rounded-[10px] bg-white shadow-sm"
+              transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+            />
+          )}
+          <span className="relative z-10">Stops ({timeline.length})</span>
         </button>
       </div>
 
@@ -337,7 +363,11 @@ export function RiderTrackingTab() {
                 url="https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
                 attribution="&copy; Google Maps"
               />
-              <MapCameraSync center={mapCenter} recenterSignal={recenterSignal} />
+              <MapCameraSync
+                center={mapCenter}
+                recenterSignal={recenterSignal}
+                followLive={Boolean(showBus && visibleBusPoint)}
+              />
 
               {polylinePositions.length >= 2 && (
                 <Polyline positions={polylinePositions} pathOptions={{ color: '#162F2B', weight: 5 }} />

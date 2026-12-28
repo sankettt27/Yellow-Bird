@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   BadgeCheck,
   Bell,
@@ -211,111 +212,131 @@ export function RiderProfileTab() {
       </div>
 
       {/* Confirm Sign Out Modal */}
-      {showSignOutModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-          onClick={() => setShowSignOutModal(false)}
-        >
-          <div
-            className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {showSignOutModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+            onClick={() => setShowSignOutModal(false)}
           >
-            <h3 className="text-lg font-extrabold text-[#162F2B]">Sign Out</h3>
-            <p className="mt-1.5 text-sm text-[#52645F]">
-              Sign out of your SKH Transit account on this device?
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowSignOutModal(false)}
-                className="rounded-xl px-4 py-2 text-sm font-semibold text-[#52645F] hover:bg-[#F3F5F2]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSignOutModal(false);
-                  logout();
-                }}
-                className="rounded-xl bg-[#983414] px-4 py-2 text-sm font-bold text-white hover:bg-[#7d290e]"
-              >
-                Sign Out
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+              className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="text-lg font-extrabold text-[#162F2B]">Sign Out</h3>
+              <p className="mt-1.5 text-sm text-[#52645F]">
+                Sign out of your SKH Transit account on this device?
+              </p>
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSignOutModal(false)}
+                  className="rounded-xl px-4 py-2 text-sm font-semibold text-[#52645F] hover:bg-[#F3F5F2]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSignOutModal(false);
+                    logout();
+                  }}
+                  className="rounded-xl bg-[#983414] px-4 py-2 text-sm font-bold text-white hover:bg-[#7d290e]"
+                >
+                  Sign Out
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* About Modal matching Flutter AboutScreen */}
-      {showAboutModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-          onClick={() => setShowAboutModal(false)}
-        >
-          <div
-            className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {showAboutModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+            onClick={() => setShowAboutModal(false)}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <img
-                  src="/college-logo.png"
-                  alt="Sapkal Knowledge Hub"
-                  className="h-11 w-11 rounded-full border border-[#DFE4DE] object-contain"
-                />
-                <div>
-                  <h3 className="text-base font-extrabold text-[#162F2B]">SKH Transit</h3>
-                  <p className="text-xs text-[#52645F]">Powered by YellowBird &middot; Web App</p>
+            <motion.div
+              initial={{ scale: 0.95, y: 10, opacity: 0 }}
+              animate={{ scale: 1, y: 0, opacity: 1 }}
+              exit={{ scale: 0.95, y: 10, opacity: 0 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <img
+                    src="/college-logo.png"
+                    alt="Sapkal Knowledge Hub"
+                    className="h-11 w-11 rounded-full border border-[#DFE4DE] object-contain"
+                  />
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#162F2B]">SKH Transit</h3>
+                    <p className="text-xs text-[#52645F]">Powered by YellowBird &middot; Web App</p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAboutModal(false)}
+                  className="rounded-full p-1 text-[#52645F] hover:bg-[#F3F5F2]"
+                  aria-label="Close About dialog"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowAboutModal(false)}
-                className="rounded-full p-1 text-[#52645F] hover:bg-[#F3F5F2]"
-                aria-label="Close About dialog"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            <div className="rounded-xl bg-[#F3F5F2] p-3.5 text-xs leading-relaxed text-[#162F2B]">
-              <p className="font-bold">Smart School &amp; College Transportation Management System</p>
-              <p className="mt-1 text-[#52645F]">
-                Sapkal Knowledge Hub – College of Engineering &middot; Academic Year 2026–27
+              <div className="rounded-xl bg-[#F3F5F2] p-3.5 text-xs leading-relaxed text-[#162F2B]">
+                <p className="font-bold">Smart School &amp; College Transportation Management System</p>
+                <p className="mt-1 text-[#52645F]">
+                  Sapkal Knowledge Hub – College of Engineering &middot; Academic Year 2026–27
+                </p>
+              </div>
+
+              <div className="space-y-2 text-xs text-[#162F2B]">
+                <p className="font-bold uppercase tracking-wider text-[#52645F]">Developed By</p>
+                <p className="font-bold">Sanket D. Zinjurke &amp; Vinod S. Wagh</p>
+                <p className="text-[#52645F]">
+                  B.E. — Artificial Intelligence &amp; Data Science (AI &amp; DS)
+                </p>
+              </div>
+
+              <div className="space-y-1 text-xs text-[#162F2B]">
+                <p className="font-bold uppercase tracking-wider text-[#52645F]">Academic Guidance</p>
+                <p>
+                  <strong>Prof. Seema R. Baji</strong> — Project Guide (Head of Dept. AI &amp; Data Science)
+                </p>
+                <p>
+                  <strong>Prof. Ramesh K. Admane</strong> — Project Co-ordinator
+                </p>
+              </div>
+
+              <div className="space-y-1 text-xs text-[#162F2B]">
+                <p className="font-bold uppercase tracking-wider text-[#52645F]">Support</p>
+                <p>Sanketzinjurke83@gmail.com</p>
+                <p>waghv4339@gmail.com</p>
+              </div>
+
+              <p className="border-t border-[#DFE4DE] pt-3 text-center text-[11px] text-[#52645F]">
+                &copy; 2026 YellowBird. All Rights Reserved.
               </p>
-            </div>
-
-            <div className="space-y-2 text-xs text-[#162F2B]">
-              <p className="font-bold uppercase tracking-wider text-[#52645F]">Developed By</p>
-              <p className="font-bold">Sanket D. Zinjurke &amp; Vinod S. Wagh</p>
-              <p className="text-[#52645F]">
-                B.E. — Artificial Intelligence &amp; Data Science (AI &amp; DS)
-              </p>
-            </div>
-
-            <div className="space-y-1 text-xs text-[#162F2B]">
-              <p className="font-bold uppercase tracking-wider text-[#52645F]">Academic Guidance</p>
-              <p>
-                <strong>Prof. Seema R. Baji</strong> — Project Guide (Head of Dept. AI &amp; Data Science)
-              </p>
-              <p>
-                <strong>Prof. Ramesh K. Admane</strong> — Project Co-ordinator
-              </p>
-            </div>
-
-            <div className="space-y-1 text-xs text-[#162F2B]">
-              <p className="font-bold uppercase tracking-wider text-[#52645F]">Support</p>
-              <p>Sanketzinjurke83@gmail.com</p>
-              <p>waghv4339@gmail.com</p>
-            </div>
-
-            <p className="border-t border-[#DFE4DE] pt-3 text-center text-[11px] text-[#52645F]">
-              &copy; 2026 YellowBird. All Rights Reserved.
-            </p>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

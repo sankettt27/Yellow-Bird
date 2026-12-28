@@ -1,5 +1,6 @@
 /**
  * AppMobile — Dedicated Student & Staff Mobile Web App (iOS / Web PWA).
+ * Clean 3-tab shell (Home, Tracking, Profile) with background/foreground web alerts.
  * Separate from the Windows Admin Portal (`/admin`) and Android Flutter APK (`flutter_app/`).
  */
 
@@ -14,7 +15,6 @@ import { RiderPortalProvider } from '@/hooks/useRiderPortal';
 import { RiderLayout } from '@/pages/rider/RiderLayout';
 import { RiderHomeTab } from '@/pages/rider/RiderHomeTab';
 import { RiderTrackingTab } from '@/pages/rider/RiderTrackingTab';
-import { RiderAlertsTab } from '@/pages/rider/RiderAlertsTab';
 import { RiderProfileTab } from '@/pages/rider/RiderProfileTab';
 
 // Public / Auth Screens
@@ -151,16 +151,16 @@ export default function AppMobile() {
           <Route element={<MobileGuard />}>
             <Route path="/rider" element={<RiderHomeTab />} />
             <Route path="/rider/tracking" element={<RiderTrackingTab />} />
-            <Route path="/rider/alerts" element={<RiderAlertsTab />} />
             <Route path="/rider/profile" element={<RiderProfileTab />} />
           </Route>
 
-          {/* Legacy aliases safely routed into Student & Staff portal */}
+          {/* Redirects (including removed /alerts routes cleanly back to /rider) */}
+          <Route path="/rider/alerts" element={<Navigate to="/rider" replace />} />
+          <Route path="/notifications" element={<Navigate to="/rider" replace />} />
           <Route path="/student/*" element={<Navigate to="/rider" replace />} />
           <Route path="/staff/*" element={<Navigate to="/rider" replace />} />
           <Route path="/parent/tracking" element={<Navigate to="/rider/tracking" replace />} />
           <Route path="/parent/*" element={<Navigate to="/rider" replace />} />
-          <Route path="/notifications" element={<Navigate to="/rider/alerts" replace />} />
           <Route path="/driver/*" element={<MobileRedirect />} />
 
           {/* Default Redirects */}
