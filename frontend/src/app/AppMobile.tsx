@@ -34,6 +34,11 @@ const queryClient = new QueryClient({
   },
 });
 
+const ADMIN_PORTAL_URL =
+  typeof window !== 'undefined' && window.location.hostname === 'skh-transit.vercel.app'
+    ? 'https://yellow-bird-eosin.vercel.app/admin/'
+    : '/admin/';
+
 function MobileGuard() {
   const { isAuthenticated, user, logout } = useAuthStore();
 
@@ -52,7 +57,7 @@ function MobileGuard() {
           </p>
           <div className="flex flex-col gap-2">
             <a
-              href="/admin/"
+              href={ADMIN_PORTAL_URL}
               className="inline-block px-5 py-2.5 bg-[#162F2B] text-white font-bold text-sm rounded-xl"
             >
               Open Admin Portal &rarr;
@@ -114,6 +119,9 @@ function MobileRedirect() {
       return <Navigate to="/rider" replace />;
     }
     if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
+      if (typeof window !== 'undefined' && window.location.hostname === 'skh-transit.vercel.app') {
+        return <Navigate to="/rider" replace />;
+      }
       return <Navigate to="/admin/" replace />;
     }
   }
