@@ -56,6 +56,7 @@ class MainActivity : FlutterActivity() {
         private const val LOCATION_CHANNEL = "com.yellowbird.app/location"
         private const val BG_TRACKING_CHANNEL = "com.yellowbird.app/background_tracking"
         private const val BG_TRACKING_EVENTS = "com.yellowbird.app/background_tracking_events"
+        private const val NOTIFICATIONS_CHANNEL = "com.yellowbird.app/notifications"
 
         private const val REQ_CODE_LOCATION = 4102
         private const val REQ_CODE_BG_STARTUP_NOTIF = 4103
@@ -161,6 +162,31 @@ class MainActivity : FlutterActivity() {
                                 result.success(false)
                             }
                         }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NOTIFICATIONS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "ensureChannel" -> {
+                        TripAlertNotifier.ensureAlertsChannel(this)
+                        result.success(true)
+                    }
+                    "showAlert" -> {
+                        val id = call.argument<String>("id").orEmpty()
+                        val title = call.argument<String>("title").orEmpty()
+                        val body = call.argument<String>("body").orEmpty()
+                        val dedupKey = call.argument<String>("dedupKey")
+                        val shown = TripAlertNotifier.showTripAlert(
+                            this,
+                            id = id,
+                            title = title,
+                            body = body,
+                            dedupKey = dedupKey,
+                        )
+                        result.success(shown)
                     }
                     else -> result.notImplemented()
                 }
@@ -693,6 +719,7 @@ class MainActivity : FlutterActivity() {
         enterFullscreen()
         super.onCreate(savedInstanceState)
         enterFullscreen()
+        TripAlertNotifier.ensureAlertsChannel(this)
         if (!launchShown) {
             launchShown = true
             val overlay = LaunchImageView(this).apply {

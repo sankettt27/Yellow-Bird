@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/models/domain_models.dart';
@@ -43,6 +44,32 @@ class YellowBirdBootstrapResult {
   final LocationCaptureService? locationCaptureService;
 }
 
+@pragma('vm:entry-point')
+Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp();
+    }
+  } catch (_) {}
+  await FirebaseNotificationRepository.ensureNativeChannel();
+  // Data-only pushes while backgrounded need an explicit local notification; notification
+  // pushes are displayed automatically on Android via the `yellowbird_alerts` channel.
+  if (message.notification == null) {
+    final data = message.data;
+    final title = (data['title'] as String?) ?? '';
+    final body = (data['body'] as String?) ?? (data['message'] as String?) ?? '';
+    if (title.isNotEmpty || body.isNotEmpty) {
+      final tripId = (data['trip_id'] as String?)?.trim() ?? '';
+      await FirebaseNotificationRepository.showNativeNotification(
+        id: message.messageId ?? (tripId.isNotEmpty ? '${tripId}_$title' : title),
+        title: title.isNotEmpty ? title : 'SKH Transit',
+        body: body,
+        dedupKey: tripId.isNotEmpty ? '$tripId|$title' : '$title|$body',
+      );
+    }
+  }
+}
+
 Future<YellowBirdBootstrapResult> _bootstrapYellowBird() async {
   try {
     await Firebase.initializeApp().timeout(const Duration(seconds: 8));
@@ -59,6 +86,9 @@ Future<YellowBirdBootstrapResult> _bootstrapYellowBird() async {
       backgroundGpsBridge: MethodChannelBackgroundGpsBridge(),
     );
   }
+
+  FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+  await FirebaseNotificationRepository.ensureNativeChannel();
 
   final authRepository = FirebaseAuthRepository();
   final operatorRepository = FirebaseOperatorRepository();

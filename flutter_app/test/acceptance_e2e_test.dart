@@ -329,6 +329,14 @@ class _AcceptanceBackendStore
   @override
   Future<void> markAllAsRead(String userId) async {}
 
+  @override
+  Future<void> showLocalAlert({
+    required String id,
+    required String title,
+    required String body,
+    String? dedupKey,
+  }) async {}
+
   Future<void> close() async {
     await schoolTripsCtrl.close();
     await notifCtrl.close();

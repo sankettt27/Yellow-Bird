@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb_auth;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -26,12 +27,42 @@ class FirebaseNotificationRepository implements NotificationRepository {
         _apiBaseUrl = (apiBaseUrl ?? AppConstants.defaultApiBaseUrl).replaceAll(RegExp(r'/+$'), '');
 
   static const String _prefTokenKey = 'yb_access_token';
+  static const MethodChannel _notifChannel = MethodChannel('com.yellowbird.app/notifications');
 
   final FirebaseFirestore? _firestoreOverride;
   final FirebaseMessaging? _messagingOverride;
   final http.Client _http;
   final String _apiBaseUrl;
   StreamSubscription<String>? _tokenRefreshSub;
+  StreamSubscription<RemoteMessage>? _onMessageSub;
+
+  /// Ensures Android's high-importance `yellowbird_alerts` notification channel exists.
+  static Future<void> ensureNativeChannel() async {
+    try {
+      await _notifChannel.invokeMethod<bool>('ensureChannel');
+    } on MissingPluginException {
+      // Ignored in non-Android test environments.
+    } catch (_) {}
+  }
+
+  /// Displays a deduplicated native Android heads-up/lockscreen notification pop-up.
+  static Future<void> showNativeNotification({
+    required String id,
+    required String title,
+    required String body,
+    String? dedupKey,
+  }) async {
+    try {
+      await _notifChannel.invokeMethod<bool>('showAlert', {
+        'id': id,
+        'title': title,
+        'body': body,
+        'dedupKey': dedupKey,
+      });
+    } on MissingPluginException {
+      // Ignored in widget/unit tests without Android platform channels.
+    } catch (_) {}
+  }
 
   FirebaseFirestore get _firestore => _firestoreOverride ?? FirebaseFirestore.instance;
   FirebaseMessaging get _messaging => _messagingOverride ?? FirebaseMessaging.instance;
@@ -51,19 +82,71 @@ class FirebaseNotificationRepository implements NotificationRepository {
   @override
   Future<void> registerFcmToken(String userId) async {
     if (userId.isEmpty) return;
+    await ensureNativeChannel();
     try {
-      await _messaging.requestPermission();
+      await _messaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      await _messaging.setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+
+      await _onMessageSub?.cancel();
+      _onMessageSub = FirebaseMessaging.onMessage.listen((message) {
+        final data = message.data;
+        final title = message.notification?.title ?? (data['title'] as String?) ?? 'SKH Transit';
+        final body = message.notification?.body ?? (data['body'] as String?) ?? (data['message'] as String?) ?? '';
+        if (title.isEmpty && body.isEmpty) return;
+        final tripId = (data['trip_id'] as String?)?.trim() ?? '';
+        final notifId = message.messageId ?? (tripId.isNotEmpty ? '${tripId}_$title' : title);
+        final dedupKey = tripId.isNotEmpty ? '$tripId|$title' : '$title|$body';
+        void _ = showLocalAlert(
+          id: notifId,
+          title: title,
+          body: body,
+          dedupKey: dedupKey,
+        );
+      });
+
       await _tokenRefreshSub?.cancel();
-      _tokenRefreshSub = _messaging.onRegistered.listen((newToken) {
+      // Use standard FCM token API when FID registration is disabled (default on Android).
+      // ignore: deprecated_member_use
+      _tokenRefreshSub = _messaging.onTokenRefresh.listen((newToken) {
         if (newToken.isNotEmpty) {
           void _ = _saveToken(userId, newToken);
         }
       });
-      await _messaging.register();
+      // ignore: deprecated_member_use
+      final currentToken = await _messaging.getToken();
+      if (currentToken != null && currentToken.isNotEmpty) {
+        await _saveToken(userId, currentToken);
+      }
     } catch (_) {
-      // Push registration must never block core tracking features.
+      // Fallback if FID registration mode was enabled instead of legacy token API.
+      try {
+        await _tokenRefreshSub?.cancel();
+        _tokenRefreshSub = _messaging.onRegistered.listen((newToken) {
+          if (newToken.isNotEmpty) {
+            void _ = _saveToken(userId, newToken);
+          }
+        });
+        await _messaging.register();
+      } catch (_) {}
     }
   }
+
+  @override
+  Future<void> showLocalAlert({
+    required String id,
+    required String title,
+    required String body,
+    String? dedupKey,
+  }) =>
+      showNativeNotification(id: id, title: title, body: body, dedupKey: dedupKey);
 
   Future<void> _saveToken(String userId, String token) async {
     try {
@@ -256,6 +339,8 @@ class FirebaseNotificationRepository implements NotificationRepository {
 
   Future<void> dispose() async {
     await _tokenRefreshSub?.cancel();
+    await _onMessageSub?.cancel();
     _tokenRefreshSub = null;
+    _onMessageSub = null;
   }
 }

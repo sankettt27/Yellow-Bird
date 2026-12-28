@@ -102,6 +102,12 @@ abstract class NotificationRepository {
   Stream<List<RiderNotificationItem>> watchNotifications(String userId);
   Future<void> markAsRead(String notificationId);
   Future<void> markAllAsRead(String userId);
+  Future<void> showLocalAlert({
+    required String id,
+    required String title,
+    required String body,
+    String? dedupKey,
+  });
 }
 
 abstract class BackgroundGpsBridge {

@@ -46,6 +46,8 @@ class RiderController extends ChangeNotifier {
   List<ActiveTripSummary> _activeTrips = const [];
   final Map<String, ActiveTripSummary> _recentlyEndedByBusId = {};
   final Set<String> _endedTripIds = {};
+  final Set<String> _seenAlertIds = {};
+  final DateTime _sessionStartedUtc = DateTime.now().toUtc();
   List<RiderNotificationItem> _notifications = const [];
   ActiveTripSummary? _selectedTrip;
   RouteSummary? _selectedTripRoute;
@@ -605,6 +607,30 @@ class RiderController extends ChangeNotifier {
     return false;
   }
 
+  void _ingestNotifications(List<RiderNotificationItem> items) {
+    final freshCutoff = _sessionStartedUtc.subtract(const Duration(minutes: 2));
+    for (final item in items) {
+      final firstSeen = _seenAlertIds.add(item.id);
+      if (!firstSeen) continue;
+      final isFresh = !item.createdAt.toUtc().isBefore(freshCutoff);
+      if (!item.isRead && isFresh && _notificationRepository != null) {
+        final dedupKey = (item.tripId != null && item.tripId!.isNotEmpty)
+            ? '${item.tripId}|${item.title}'
+            : '${item.title}|${item.message}';
+        unawaited(
+          _notificationRepository.showLocalAlert(
+            id: item.id,
+            title: item.title,
+            body: item.message,
+            dedupKey: dedupKey,
+          ),
+        );
+      }
+    }
+    _notifications = items;
+    _notify();
+  }
+
   void _startWatchingNotifications() {
     unawaited(_notificationsSub?.cancel());
     if (_notificationRepository == null) {
@@ -614,8 +640,7 @@ class RiderController extends ChangeNotifier {
     _notificationsSub = _notificationRepository.watchNotifications(_user.id).listen(
       (items) {
         if (_disposed) return;
-        _notifications = items;
-        _notify();
+        _ingestNotifications(items);
       },
       onError: (_) {},
     );
@@ -747,8 +772,7 @@ class RiderController extends ChangeNotifier {
       for (final n in items) n.id: n,
     }.values.toList(growable: false)
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    _notifications = merged;
-    _notify();
+    _ingestNotifications(merged);
     final hasOnTripCampusBusMissing = _campusBuses.any(
       (b) =>
           (b.status ?? '').toLowerCase() == 'on_trip' &&

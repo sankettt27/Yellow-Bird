@@ -287,6 +287,7 @@ class _FakeNotificationRepo implements NotificationRepository {
       StreamController<List<RiderNotificationItem>>.broadcast();
   final List<String> registeredUsers = [];
   final List<String> readIds = [];
+  final List<({String id, String title, String body, String? dedupKey})> poppedAlerts = [];
   int markAllCount = 0;
 
   @override
@@ -305,6 +306,16 @@ class _FakeNotificationRepo implements NotificationRepository {
   @override
   Future<void> markAllAsRead(String userId) async {
     markAllCount++;
+  }
+
+  @override
+  Future<void> showLocalAlert({
+    required String id,
+    required String title,
+    required String body,
+    String? dedupKey,
+  }) async {
+    poppedAlerts.add((id: id, title: title, body: body, dedupKey: dedupKey));
   }
 
   Future<void> close() => ctrl.close();
@@ -663,6 +674,12 @@ void main() {
       ),
     ]);
     await tester.pumpAndSettle();
+
+    // Fresh unread alert pops once as a system notification; old read alert does not.
+    expect(notifRepo.poppedAlerts.length, 1);
+    expect(notifRepo.poppedAlerts.first.id, 'n-101');
+    expect(notifRepo.poppedAlerts.first.title, 'Bus MH-15-YB-09 started');
+    expect(notifRepo.poppedAlerts.first.dedupKey, 'trip-bg-1|Bus MH-15-YB-09 started');
 
     await tester.tap(find.text('Alerts'));
     await tester.pumpAndSettle();

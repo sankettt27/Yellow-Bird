@@ -3,7 +3,7 @@ class AppConstants {
   const AppConstants._();
 
   static const String appName = 'SKH Transit';
-  static const String appVersion = '1.0.15';
+  static const String appVersion = '1.0.16';
   static const String campusTitle = 'Sapkal Knowledge Hub';
   static const String androidApplicationId = 'com.yellowbird.app';
 
