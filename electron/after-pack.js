@@ -13,8 +13,8 @@ exports.default = async function afterPack(context) {
     [
       exePath,
       '--set-icon', iconPath,
-      '--set-product-version', '1.0.15',
-      '--set-file-version', '1.0.15',
+      '--set-product-version', '1.0.18',
+      '--set-file-version', '1.0.18',
       '--set-version-string', 'ProductName', 'SKH Transit Admin Portal',
       '--set-version-string', 'FileDescription', 'SKH Transit Admin Portal (Powered by YellowBird)',
       '--set-version-string', 'CompanyName', 'Sapkal Knowledge Hub',
