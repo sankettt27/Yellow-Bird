@@ -41,12 +41,16 @@ export function LoginPage({ appMode = 'unified' }: { appMode?: 'mobile' | 'admin
   useEffect(() => {
     if (isAuthenticated && user) {
       if (appMode === 'mobile') {
-        if ((user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR)) {
-          navigate('/driver', { replace: true });
-        } else if (user.role === ROLES.PARENT) {
-          navigate('/parent', { replace: true });
+        if (user.role === ROLES.STUDENT || user.role === ROLES.STAFF) {
+          navigate('/rider', { replace: true });
+        } else if (user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR) {
+          setRoleError('Driver & Coordinator tools are available on the SKH Transit Android App. This web app is for Students and Staff only.');
+          logout();
+        } else if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
+          setRoleError('Administrators should sign in through the Windows Admin Portal.');
+          logout();
         } else {
-          setRoleError('This app is for Drivers and Parents only. Please use the Admin Portal.');
+          setRoleError('This web app is for Students and Staff only.');
           logout();
         }
       } else if (appMode === 'admin') {

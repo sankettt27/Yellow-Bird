@@ -124,6 +124,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     void unregisterPushDevice();
     void signOutFirebase();
     localStorage.removeItem('access_token');
+    localStorage.removeItem('yb_backend_jwt');
     localStorage.removeItem('user');
     sessionStorage.removeItem('access_token');
     sessionStorage.removeItem('user');
@@ -143,6 +144,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         set({ user: verified });
       } else {
         localStorage.removeItem('access_token');
+        localStorage.removeItem('yb_backend_jwt');
         localStorage.removeItem('user');
         set({ user: null, token: null, isAuthenticated: false });
       }
@@ -167,6 +169,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         set({ user, token, isAuthenticated: true });
       } catch {
         localStorage.removeItem('access_token');
+        localStorage.removeItem('yb_backend_jwt');
         localStorage.removeItem('user');
       }
     }

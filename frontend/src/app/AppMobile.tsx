@@ -1,33 +1,28 @@
 /**
- * AppMobile — Mobile-first app for Drivers and Parents.
- * This is a standalone app with its own routing, separate from the Admin portal.
+ * AppMobile — Dedicated Student & Staff Mobile Web App (iOS / Web PWA).
+ * Separate from the Windows Admin Portal (`/admin`) and Android Flutter APK (`flutter_app/`).
  */
 
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { useEffect } from 'react';
-import { registerPlugin } from '@capacitor/core';
-const launchScreen = registerPlugin<{ ready(): Promise<void> }>('LaunchScreen');
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from '@/stores/authStore';
-import { isNativeAndroid, requestStartupNotificationPermission } from '@/lib/backgroundTracking';
 import { ROLES } from '@/lib/constants';
+import { RiderPortalProvider } from '@/hooks/useRiderPortal';
 
-// Layout
-import { MobileLayout } from '@/components/layout/MobileLayout';
+// Student & Staff Layout + Screens
+import { RiderLayout } from '@/pages/rider/RiderLayout';
+import { RiderHomeTab } from '@/pages/rider/RiderHomeTab';
+import { RiderTrackingTab } from '@/pages/rider/RiderTrackingTab';
+import { RiderAlertsTab } from '@/pages/rider/RiderAlertsTab';
+import { RiderProfileTab } from '@/pages/rider/RiderProfileTab';
 
-// Pages
+// Public / Auth Screens
 import { LoginPage } from '@/pages/auth/LoginPage';
 import { ForgotPasswordPage } from '@/pages/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '@/pages/auth/ResetPasswordPage';
-import { DriverDashboard } from '@/pages/driver/DriverDashboard';
-import { DriverPassengersTab } from '@/pages/driver/DriverPassengersTab';
-import { DriverBusTab } from '@/pages/driver/DriverBusTab';
-import { DriverProfileTab } from '@/pages/driver/DriverProfileTab';
-import { ParentDashboard } from '@/pages/parent/ParentDashboard';
-import { ParentTrackingTab } from '@/pages/parent/ParentTrackingTab';
-import { ParentSettingsPage } from '@/pages/parent/ParentSettingsPage';
-import { ParentAlertsPage } from '@/pages/parent/ParentAlertsPage';
+import { DownloadPage } from '@/pages/DownloadPage';
+import { DocumentationPage } from '@/pages/DocumentationPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -39,57 +34,88 @@ const queryClient = new QueryClient({
   },
 });
 
-/**
- * Auth guard that only allows Driver and Parent roles.
- * Redirects to login if not authenticated.
- */
 function MobileGuard() {
-  const { pathname } = useLocation();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, user, logout } = useAuthStore();
 
   if (!isAuthenticated || !user) {
     return <Navigate to="/login" replace />;
   }
 
-  // Block admin users — they should use the admin portal
-  if (user?.role === ROLES.SUPER_ADMIN || user?.role === ROLES.SCHOOL_ADMIN) {
+  if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#FFF9ED] p-6">
-        <div className="text-center max-w-sm">
-          <div className="w-16 h-16 bg-[#F7EBCB] rounded-2xl flex items-center justify-center mx-auto mb-4">
-            <span className="text-2xl font-extrabold text-[#35433B]">YB</span>
-          </div>
-          <h2 className="text-lg font-bold text-[#35433B] mb-2">Admin Portal Required</h2>
-          <p className="text-sm text-[#817A6D] mb-6">
-            This app is for drivers and parents only. Please use the Admin Portal on your computer.
+        <div className="text-center max-w-sm rounded-2xl border border-[#E7DFD0] bg-white p-6 shadow-sm">
+          <img src="/college-logo.png" alt="SKH Transit" className="w-14 h-14 mx-auto mb-3 object-contain" />
+          <h2 className="text-lg font-extrabold text-[#162F2B] mb-2">Admin Portal Required</h2>
+          <p className="text-sm text-[#52645F] mb-5">
+            This mobile web app is for Students and Staff only. Please use the SKH Transit Admin Portal.
           </p>
-          <a
-            href="/admin/"
-            className="inline-block px-6 py-3 bg-[#35433B] text-white font-semibold text-sm rounded-xl hover:bg-[#27342D] transition-colors"
-          >
-            Open Admin Portal →
-          </a>
+          <div className="flex flex-col gap-2">
+            <a
+              href="/admin/"
+              className="inline-block px-5 py-2.5 bg-[#162F2B] text-white font-bold text-sm rounded-xl"
+            >
+              Open Admin Portal &rarr;
+            </a>
+            <button
+              type="button"
+              onClick={logout}
+              className="px-5 py-2 text-xs font-semibold text-[#52645F] hover:text-[#162F2B]"
+            >
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
-  if (pathname.startsWith('/driver') && user.role === ROLES.PARENT) return <Navigate to="/parent" replace />;
-  if (pathname.startsWith('/parent') && user.role !== ROLES.PARENT) return <Navigate to="/driver" replace />;
-  return <MobileLayout />;
+  if (user.role !== ROLES.STUDENT && user.role !== ROLES.STAFF) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FFF9ED] p-6">
+        <div className="text-center max-w-sm rounded-2xl border border-[#E7DFD0] bg-white p-6 shadow-sm">
+          <img src="/bus-icon-192.png" alt="SKH Transit" className="w-14 h-14 mx-auto mb-3 object-contain rounded-xl" />
+          <h2 className="text-lg font-extrabold text-[#162F2B] mb-2">Android App Required</h2>
+          <p className="text-sm text-[#52645F] mb-5">
+            Driver and Bus Coordinator trips require the native SKH Transit Android App. This web app is dedicated to Students and Staff.
+          </p>
+          <div className="flex flex-col gap-2">
+            <a
+              href="/download"
+              className="inline-block px-5 py-2.5 bg-[#F7C948] text-[#162F2B] font-extrabold text-sm rounded-xl"
+            >
+              Download Android APK &rarr;
+            </a>
+            <button
+              type="button"
+              onClick={logout}
+              className="px-5 py-2 text-xs font-semibold text-[#52645F] hover:text-[#162F2B]"
+            >
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <RiderPortalProvider>
+      <RiderLayout />
+    </RiderPortalProvider>
+  );
 }
 
-/**
- * Smart redirect for mobile — goes to driver or parent dashboard.
- */
 function MobileRedirect() {
   const { isAuthenticated, user } = useAuthStore();
 
   if (isAuthenticated && user) {
-    if ((user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR)) return <Navigate to="/driver" replace />;
-    if (user.role === ROLES.PARENT) return <Navigate to="/parent" replace />;
-    // Admin users on mobile app — redirect to admin portal
-    return <Navigate to="/admin/" replace />;
+    if (user.role === ROLES.STUDENT || user.role === ROLES.STAFF) {
+      return <Navigate to="/rider" replace />;
+    }
+    if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
+      return <Navigate to="/admin/" replace />;
+    }
   }
 
   return <Navigate to="/login" replace />;
@@ -99,10 +125,10 @@ function NotFoundMobile() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#FFF9ED]">
       <div className="text-center p-6">
-        <h1 className="text-6xl font-bold text-brand-500 mb-3">404</h1>
-        <p className="text-gray-500 dark:text-gray-400 text-sm mb-6">Page not found</p>
-        <a href="/" className="px-5 py-3 bg-brand-500 text-white rounded-xl text-sm font-semibold">
-          Go Home
+        <h1 className="text-6xl font-bold text-[#F7C948] mb-3">404</h1>
+        <p className="text-[#52645F] text-sm mb-6">Page not found</p>
+        <a href="/rider" className="px-5 py-3 bg-[#162F2B] text-white rounded-xl text-sm font-semibold">
+          Go to SKH Transit
         </a>
       </div>
     </div>
@@ -110,20 +136,6 @@ function NotFoundMobile() {
 }
 
 export default function AppMobile() {
-  useEffect(() => {
-    if (!isNativeAndroid()) return;
-    const frame = requestAnimationFrame(() => {
-      void launchScreen.ready().catch(() => {});
-    });
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  useEffect(() => {
-    if (!isNativeAndroid()) return;
-    if (localStorage.getItem('yb_startup_perms_asked') === '1') return;
-    localStorage.setItem('yb_startup_perms_asked', '1');
-    void requestStartupNotificationPermission().catch(() => {});
-  }, []);
-
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
@@ -132,22 +144,26 @@ export default function AppMobile() {
           <Route path="/login" element={<LoginPage appMode="mobile" />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/download" element={<DownloadPage />} />
+          <Route path="/documentation" element={<DocumentationPage />} />
 
-          {/* Protected Mobile Routes */}
+          {/* Dedicated Student & Staff Mobile Web App */}
           <Route element={<MobileGuard />}>
-            {/* Driver Portal */}
-            <Route path="/driver" element={<DriverDashboard />} />
-            <Route path="/driver/passengers" element={<DriverPassengersTab />} />
-            <Route path="/driver/bus" element={<DriverBusTab />} />
-            <Route path="/driver/profile" element={<DriverProfileTab />} />
-            {/* Parent Portal */}
-            <Route path="/parent" element={<ParentDashboard />} />
-            <Route path="/parent/tracking" element={<ParentTrackingTab />} />
-            <Route path="/parent/settings" element={<ParentSettingsPage />} />
-            <Route path="/notifications" element={<ParentAlertsPage />} />
+            <Route path="/rider" element={<RiderHomeTab />} />
+            <Route path="/rider/tracking" element={<RiderTrackingTab />} />
+            <Route path="/rider/alerts" element={<RiderAlertsTab />} />
+            <Route path="/rider/profile" element={<RiderProfileTab />} />
           </Route>
 
-          {/* Redirects */}
+          {/* Legacy aliases safely routed into Student & Staff portal */}
+          <Route path="/student/*" element={<Navigate to="/rider" replace />} />
+          <Route path="/staff/*" element={<Navigate to="/rider" replace />} />
+          <Route path="/parent/tracking" element={<Navigate to="/rider/tracking" replace />} />
+          <Route path="/parent/*" element={<Navigate to="/rider" replace />} />
+          <Route path="/notifications" element={<Navigate to="/rider/alerts" replace />} />
+          <Route path="/driver/*" element={<MobileRedirect />} />
+
+          {/* Default Redirects */}
           <Route path="/" element={<MobileRedirect />} />
           <Route path="*" element={<NotFoundMobile />} />
         </Routes>
@@ -155,7 +171,7 @@ export default function AppMobile() {
       <Toaster
         position="top-center"
         toastOptions={{
-          className: 'text-sm font-medium dark:bg-gray-800 dark:text-white border dark:border-gray-700',
+          className: 'text-sm font-medium border border-[#E7DFD0] bg-white text-[#162F2B]',
           style: { borderRadius: '12px' },
         }}
       />

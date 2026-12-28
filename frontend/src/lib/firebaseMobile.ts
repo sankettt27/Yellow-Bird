@@ -165,14 +165,29 @@ export async function firebaseMobileLogin(
     }
     if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
       await signOut(auth).catch(() => {});
-      throw new Error('This app is for Drivers and Parents only. Please use the Admin Portal.');
+      throw new Error('Please sign in through the Windows Admin Portal.');
+    }
+    if (user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR) {
+      await signOut(auth).catch(() => {});
+      throw new Error('Driver & Coordinator access is on the SKH Transit Android App. This web app is for Students and Staff.');
+    }
+    if (user.role !== ROLES.STUDENT && user.role !== ROLES.STAFF) {
+      await signOut(auth).catch(() => {});
+      throw new Error('This web app is for Students and Staff only.');
     }
 
-    if (user.role === ROLES.BUS_COORDINATOR) {
-      const response = await api.post('/auth/login', { email: normalizedEmail, password });
-      return { token: response.data.access_token, user };
-    }
     const token = await cred.user.getIdToken();
+    // Cache backend JWT silently in background so optional Render API fallbacks succeed.
+    void (async () => {
+      try {
+        const res = await api.post('/auth/login', { email: normalizedEmail, password });
+        if (res.data?.access_token) {
+          localStorage.setItem('yb_backend_jwt', res.data.access_token);
+        }
+      } catch {
+        // Non-fatal; Firebase reads work immediately without Render JWT.
+      }
+    })();
     return { token, user };
   } catch (firebaseError: any) {
     // Admin-created coordinator accounts originate in PostgreSQL. If the
@@ -196,8 +211,21 @@ export async function firebaseMobileLogin(
       const bridged = await signInWithCustomToken(auth, payload.firebase_token);
       const snap = await getDoc(doc(db, 'users', bridged.user.uid));
       const user = snap.exists() ? docToUser(bridged.user.uid, snap.data()) : payload.user as User;
-      // Keep the backend JWT for the coordinator fallback endpoint while the
-      // Firebase custom-token session serves Firestore reads.
+      if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
+        await signOut(auth).catch(() => {});
+        throw new Error('Please sign in through the Windows Admin Portal.');
+      }
+      if (user.role === ROLES.DRIVER || user.role === ROLES.BUS_COORDINATOR) {
+        await signOut(auth).catch(() => {});
+        throw new Error('Driver & Coordinator access is on the SKH Transit Android App. This web app is for Students and Staff.');
+      }
+      if (user.role !== ROLES.STUDENT && user.role !== ROLES.STAFF) {
+        await signOut(auth).catch(() => {});
+        throw new Error('This web app is for Students and Staff only.');
+      }
+      if (payload.access_token) {
+        localStorage.setItem('yb_backend_jwt', payload.access_token);
+      }
       return { token: payload.access_token, user };
     } catch (bridgeError: any) {
       throw new Error(bridgeError?.message || mapFirebaseAuthError(firebaseError));
@@ -215,7 +243,7 @@ export async function firebaseValidateCurrentUser(): Promise<User | null> {
     if (!snap.exists()) return null;
     const user = docToUser(current.uid, snap.data());
     if (!user.is_active) return null;
-    if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.SCHOOL_ADMIN) {
+    if (user.role !== ROLES.STUDENT && user.role !== ROLES.STAFF) {
       return null;
     }
     return user;
