@@ -2,8 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/bus-icon.png" />
-    <link rel="apple-touch-icon" href="/bus-icon-192.png" />
+    <link rel="icon" type="image/png" href="/pwa-icon-192.png" />
+    <link rel="apple-touch-icon" href="/pwa-icon-512.png" />
+    <link rel="apple-touch-startup-image" href="/splash-screen.jpeg" />
+    <link rel="preload" as="image" href="/splash-screen.jpeg" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#ffffff" />
@@ -16,6 +18,16 @@
     <title>SKH Transit</title>
   </head>
   <body>
+    <div
+      id="skh-boot-splash"
+      style="position:fixed;inset:0;z-index:9999;background:#ffffff;display:flex;align-items:center;justify-content:center;transition:opacity 260ms ease-out;"
+    >
+      <img
+        src="/splash-screen.jpeg"
+        alt="Sapkal Knowledge Hub — SKH Transit Powered by YellowBird"
+        style="width:100%;height:100%;max-width:480px;object-fit:contain;object-position:center bottom;"
+      />
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
