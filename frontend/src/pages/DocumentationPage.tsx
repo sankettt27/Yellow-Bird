@@ -601,7 +601,9 @@ export function DocumentationPage() {
                   <ul className="mt-2 space-y-1.5 text-xs text-slate-700 sm:text-sm">
                     <li>
                       <strong className="text-slate-900">Prof. Seema R. Baji</strong>{' '}
-                      <span className="text-slate-500">— Project Guide</span>
+                      <span className="text-slate-500">
+                        — Project Guide (Head of Dept. AI &amp; Data Science)
+                      </span>
                     </li>
                     <li>
                       <strong className="text-slate-900">Prof. Ramesh K. Admane</strong>{' '}

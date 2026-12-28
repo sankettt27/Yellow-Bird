@@ -321,7 +321,7 @@ class _AboutScreenState extends State<AboutScreen> {
         _CreditRow(
           icon: Icons.workspace_premium_outlined,
           primary: 'Prof. Seema R. Baji',
-          secondary: 'Project Guide',
+          secondary: 'Project Guide (Head of Dept. AI & Data Science)',
         ),
         _CreditRow(
           icon: Icons.supervisor_account_outlined,

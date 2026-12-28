@@ -83,7 +83,7 @@ function openDocumentationWindow() {
       '<h2>Project Credits &amp; Support</h2>',
       '<ul>',
       '<li>Developers: Sanket D. Zinjurke &amp; Vinod S. Wagh (B.E. AI &amp; DS, Academic Year 2026&ndash;27)</li>',
-      '<li>Guidance: Prof. Seema R. Baji (Project Guide) &amp; Prof. Ramesh K. Admane (Project Co-ordinator)</li>',
+      '<li>Guidance: Prof. Seema R. Baji &mdash; Project Guide (Head of Dept. AI &amp; Data Science) &amp; Prof. Ramesh K. Admane &mdash; Project Co-ordinator</li>',
       '<li>Support: Sanketzinjurke83@gmail.com &bull; waghv4339@gmail.com</li>',
       '</ul>',
       '<footer>&copy; 2026 YellowBird. All Rights Reserved.</footer>',
