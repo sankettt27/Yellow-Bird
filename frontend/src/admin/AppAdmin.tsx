@@ -62,6 +62,8 @@ const SIDEBAR_COLLAPSED_WIDTH = 76;
   }
 })();
 
+import { DocumentationPage } from '../pages/DocumentationPage';
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -198,6 +200,8 @@ export default function AppAdmin() {
         <Routes>
           {/* Public */}
           <Route path="/admin/login" element={<LoginPage appMode="admin" />} />
+          <Route path="/admin/documentation" element={<DocumentationPage />} />
+          <Route path="/documentation" element={<DocumentationPage />} />
           <Route path="/admin/register" element={<RegisterSchoolPage />} />
           <Route path="/admin/setup" element={<SchoolSetupWizard />} />
           <Route path="/register-school" element={<RegisterSchoolPage />} />

@@ -53,6 +53,8 @@ function PageLoader() {
   );
 }
 
+import { DocumentationPage } from './pages/DocumentationPage';
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -80,6 +82,8 @@ function App() {
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/download" element={<DownloadPage />} />
+            <Route path="/documentation" element={<DocumentationPage />} />
+            <Route path="/admin/documentation" element={<DocumentationPage />} />
 
             {/* Protected Dashboard Routes */}
             <Route element={<DashboardLayout />}>

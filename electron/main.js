@@ -11,6 +11,93 @@ let mainWindow = null;
 const isDev = process.env.NODE_ENV === 'development';
 const ADMIN_WEB_URL = process.env.ADMIN_URL || 'https://yellow-bird-eosin.vercel.app/admin';
 
+let docsWindow = null;
+
+function getDocumentationUrl() {
+  if (isDev) {
+    return 'http://localhost:5173/admin/documentation';
+  }
+  const baseUrl = ADMIN_WEB_URL.replace(/\/admin\/?$/, '');
+  return `${baseUrl}/admin/documentation`;
+}
+
+function openDocumentationWindow() {
+  if (docsWindow && !docsWindow.isDestroyed()) {
+    if (docsWindow.isMinimized()) docsWindow.restore();
+    docsWindow.focus();
+    return;
+  }
+
+  docsWindow = new BrowserWindow({
+    width: 1120,
+    height: 800,
+    minWidth: 720,
+    minHeight: 540,
+    title: 'SKH Transit Documentation — Powered by YellowBird',
+    icon: path.join(__dirname, 'icon.ico'),
+    backgroundColor: '#ffffff',
+    autoHideMenuBar: true,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+
+  docsWindow.setMenuBarVisibility(false);
+
+  docsWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('mailto:')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  let loadedOfflineFallback = false;
+  docsWindow.webContents.on('did-fail-load', () => {
+    if (loadedOfflineFallback || !docsWindow || docsWindow.isDestroyed()) return;
+    loadedOfflineFallback = true;
+    const offlineHtml = [
+      '<!doctype html><html><head><meta charset="utf-8">',
+      '<title>SKH Transit Documentation</title>',
+      '<style>',
+      'body{margin:0;padding:48px 24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#fff;color:#0f172a;line-height:1.6}',
+      'main{max-width:860px;margin:0 auto}',
+      'h1{font-size:28px;margin:0 0 8px}',
+      'h2{font-size:18px;margin:28px 0 10px;border-bottom:1px solid #e2e8f0;padding-bottom:6px}',
+      '.muted{color:#475569;font-size:14px}',
+      '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}',
+      '.card{border:1px solid #e2e8f0;border-radius:12px;padding:16px;background:#fff}',
+      'ul{margin:8px 0;padding-left:20px;font-size:14px;color:#334155}',
+      'footer{margin-top:32px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:13px;color:#475569}',
+      '</style></head><body><main>',
+      '<h1>SKH Transit — Documentation</h1>',
+      '<p class="muted">Sapkal Knowledge Hub &bull; Powered by YellowBird &bull; Offline Summary (reconnect to view the full interactive manual)</p>',
+      '<h2>User Roles</h2>',
+      '<div class="grid">',
+      '<div class="card"><strong>School Admin</strong><p class="muted">Manage Buses, Drivers, Students, Staff (including bulk Excel upload), Routes, Bus Stops, Live Tracking, Trip Replay, and Institution Settings.</p></div>',
+      '<div class="card"><strong>Bus Coordinator</strong><p class="muted">Create and reorder route stops live with immediate sync to Drivers, Students, and Staff.</p></div>',
+      '<div class="card"><strong>Driver</strong><p class="muted">Start/end Pickup and Dropoff trips on SKH Transit Android APK (v1.0.18) with background GPS telemetry.</p></div>',
+      '<div class="card"><strong>Student &amp; Staff</strong><p class="muted">Track buses live on map and stop rail timelines and receive automated trip-start and 2nd-stop approach alerts.</p></div>',
+      '</div>',
+      '<h2>Project Credits &amp; Support</h2>',
+      '<ul>',
+      '<li>Developers: Sanket D. Zinjurke &amp; Vinod S. Wagh (B.E. AI &amp; DS, Academic Year 2026&ndash;27)</li>',
+      '<li>Guidance: Prof. Seema R. Baji (Project Guide) &amp; Prof. Ramesh K. Admane (Project Co-ordinator)</li>',
+      '<li>Support: Sanketzinjurke83@gmail.com &bull; waghv4339@gmail.com</li>',
+      '</ul>',
+      '<footer>&copy; 2026 YellowBird. All Rights Reserved.</footer>',
+      '</main></body></html>',
+    ].join('');
+    docsWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(offlineHtml)}`);
+  });
+
+  docsWindow.loadURL(getDocumentationUrl());
+  docsWindow.on('closed', () => {
+    docsWindow = null;
+  });
+}
+
 function createWindow() {
   const iconPath = path.join(__dirname, 'icon.ico');
 
@@ -170,7 +257,7 @@ function createAppMenu() {
       submenu: [
         {
           label: 'YellowBird Documentation',
-          click: () => shell.openExternal('https://yellow-bird-eosin.vercel.app'),
+          click: () => openDocumentationWindow(),
         },
         {
           label: 'About SKH Transit Admin',
@@ -180,7 +267,7 @@ function createAppMenu() {
               type: 'info',
               title: 'About SKH Transit Admin',
               message: 'SKH Transit Admin Portal',
-              detail: 'Sapkal Knowledge Hub Fleet Management\nPowered by YellowBird\nVersion 1.0.15',
+              detail: 'Sapkal Knowledge Hub Fleet Management\nPowered by YellowBird\nVersion 1.0.18',
               buttons: ['OK'],
             });
           },
