@@ -8,11 +8,9 @@ import { motion } from 'framer-motion';
 import {
   Bus, Users, GraduationCap, Route, Navigation, UserCog,
   TrendingUp, Activity, MapPin, School, ArrowUpRight, ArrowRight,
-  Radio, Sparkles, Clock,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { ROLES } from '@/lib/constants';
-import { DEFAULT_COLLEGE_NAME } from '@/lib/collegeMarker';
 import api from '@/lib/api';
 import type { DashboardStats } from '@/types';
 
@@ -43,7 +41,6 @@ export function DashboardPage() {
   const { user } = useAuthStore();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [activeTrips, setActiveTrips] = useState<ActiveTripPreview[]>([]);
-  const [institutionName, setInstitutionName] = useState<string>(DEFAULT_COLLEGE_NAME);
   const [loading, setLoading] = useState(true);
 
   const isAdminPath = window.location.pathname.startsWith('/admin');
@@ -51,20 +48,15 @@ export function DashboardPage() {
 
   const fetchOverview = async () => {
     try {
-      const [statsRes, tripsRes, settingsRes] = await Promise.allSettled([
+      const [statsRes, tripsRes] = await Promise.allSettled([
         api.get<DashboardStats>('/dashboard/stats'),
         api.get<ActiveTripPreview[]>('/tracking/trips/active'),
-        api.get('/settings'),
       ]);
       if (statsRes.status === 'fulfilled') {
         setStats(statsRes.value.data);
       }
       if (tripsRes.status === 'fulfilled' && Array.isArray(tripsRes.value.data)) {
         setActiveTrips(tripsRes.value.data);
-      }
-      if (settingsRes.status === 'fulfilled') {
-        const name = settingsRes.value.data?.school?.name?.trim();
-        if (name) setInstitutionName(name);
       }
     } catch (err) {
       console.error('Failed to fetch dashboard overview', err);
@@ -171,158 +163,15 @@ export function DashboardPage() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
-      {/* Studio Hero Banner matching SKH Transit APK visual theme */}
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-        className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#FFFDF7] via-[#FFF5D6] to-[#E9EFE6] dark:from-[#162F2B] dark:via-[#1C3A34] dark:to-[#112420] border border-[#E7DFD0] dark:border-white/10 shadow-card p-6 sm:p-7"
-      >
-        {/* Ambient animated studio orbs */}
-        <motion.div
-          animate={{ scale: [1, 1.08, 1], opacity: [0.45, 0.7, 0.45] }}
-          transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
-          className="pointer-events-none absolute -top-16 -right-12 w-64 h-64 rounded-full bg-[#F7C948]/25 dark:bg-[#F7C948]/10 blur-2xl"
-        />
-        <motion.div
-          animate={{ y: [0, -6, 0] }}
-          transition={{ duration: 5, repeat: Infinity, ease: 'easeInOut' }}
-          className="pointer-events-none absolute -bottom-10 left-1/3 w-40 h-40 rounded-full bg-[#126548]/10 dark:bg-emerald-500/10 blur-xl"
-        />
-
-        <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-          <div className="lg:col-span-7 space-y-3.5">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/80 dark:bg-white/10 border border-[#E7DFD0] dark:border-white/15 text-xs font-bold text-[#162F2B] dark:text-[#F7C948] shadow-sm">
-              <Sparkles className="w-3.5 h-3.5 text-[#D49B24] dark:text-[#F7C948]" />
-              <span>{institutionName}</span>
-              <span className="text-[#817A6D] dark:text-white/40">•</span>
-              <span className="text-[#126548] dark:text-emerald-300">SKH Transit Command</span>
-            </div>
-
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#162F2B] dark:text-white tracking-tight">
-              Welcome back, {user?.full_name}
-            </h1>
-            <p className="text-sm text-[#52645F] dark:text-[#DCE6DF]/80 max-w-xl leading-relaxed">
-              Monitor live fleet locations, manage routes and bus stops, onboard students and staff, and replay completed journeys in real time.
-            </p>
-
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => navigate(getPath('/tracking'))}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#162F2B] dark:bg-[#F7C948] text-white dark:text-[#162F2B] font-bold text-xs sm:text-sm shadow-sm hover:opacity-95 transition-all hover:-translate-y-0.5"
-              >
-                <Radio className="w-4 h-4 text-[#F7C948] dark:text-[#162F2B]" />
-                Live Fleet Map
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate(getPath('/routes'))}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/85 dark:bg-white/10 text-[#162F2B] dark:text-white border border-[#E7DFD0] dark:border-white/15 font-semibold text-xs sm:text-sm hover:bg-white dark:hover:bg-white/15 transition-all"
-              >
-                <Route className="w-4 h-4 text-[#126548] dark:text-emerald-300" />
-                Routes & Stops
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate(getPath('/trips'))}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/85 dark:bg-white/10 text-[#162F2B] dark:text-white border border-[#E7DFD0] dark:border-white/15 font-semibold text-xs sm:text-sm hover:bg-white dark:hover:bg-white/15 transition-all"
-              >
-                <Clock className="w-4 h-4 text-[#B84A24] dark:text-amber-300" />
-                Trip Replay
-              </button>
-            </div>
-          </div>
-
-          {/* Animated Transit Route Graphic matching APK palette */}
-          <div className="lg:col-span-5">
-            <div className="relative rounded-2xl bg-white/80 dark:bg-black/25 border border-[#E7DFD0] dark:border-white/10 p-4 shadow-sm backdrop-blur-sm">
-              <div className="flex items-center justify-between text-[11px] font-bold text-[#52645F] dark:text-[#DCE6DF]/80 mb-3">
-                <span className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#126548] animate-pulse" />
-                  Live Route Telemetry Flow
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-[#FFF5D6] dark:bg-[#F7C948]/20 text-[#805B1A] dark:text-[#F7C948]">
-                  {runningTripsCount} Live
-                </span>
-              </div>
-
-              {/* Animated SVG route path between Pickup Stop -> Moving Bus -> College Crest */}
-              <div className="relative h-24 flex items-center justify-between px-2">
-                <svg
-                  viewBox="0 0 320 84"
-                  className="w-full h-full overflow-visible"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M 28 54 C 95 16, 225 16, 290 50"
-                    fill="none"
-                    stroke="#DFE4DE"
-                    strokeWidth="5"
-                    strokeLinecap="round"
-                  />
-                  <motion.path
-                    d="M 28 54 C 95 16, 225 16, 290 50"
-                    fill="none"
-                    stroke="url(#ybRouteGrad)"
-                    strokeWidth="5"
-                    strokeLinecap="round"
-                    strokeDasharray="8 8"
-                    animate={{ strokeDashoffset: [32, 0] }}
-                    transition={{ duration: 2.2, repeat: Infinity, ease: 'linear' }}
-                  />
-                  <defs>
-                    <linearGradient id="ybRouteGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                      <stop offset="0%" stopColor="#126548" />
-                      <stop offset="55%" stopColor="#F7C948" />
-                      <stop offset="100%" stopColor="#B84A24" />
-                    </linearGradient>
-                  </defs>
-
-                  {/* Origin stop dot */}
-                  <circle cx="28" cy="54" r="7" fill="#162F2B" stroke="#FFFFFF" strokeWidth="3" />
-                  {/* Mid route stop dot */}
-                  <circle cx="158" cy="25" r="5.5" fill="#126548" stroke="#FFFFFF" strokeWidth="2.5" />
-                  {/* College destination ring */}
-                  <circle cx="290" cy="50" r="8" fill="#126548" stroke="#FFFFFF" strokeWidth="3" />
-                </svg>
-
-                {/* Gliding animated Bus emblem along route */}
-                <motion.div
-                  animate={{
-                    x: [-92, 0, 92, 0, -92],
-                    y: [8, -16, 6, -16, 8],
-                  }}
-                  transition={{ duration: 7.5, repeat: Infinity, ease: 'easeInOut' }}
-                  className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-[#F7C948] border-2 border-[#162F2B] shadow-md p-1.5 flex items-center justify-center"
-                >
-                  <img
-                    src="/bus-icon-192.png"
-                    alt="Bus"
-                    className="w-full h-full object-contain"
-                  />
-                </motion.div>
-
-                {/* College logo crest badge at route endpoint */}
-                <div className="absolute right-2 bottom-1.5 w-9 h-9 rounded-full bg-white border-2 border-[#126548] shadow-md p-1 overflow-hidden">
-                  <img
-                    src="/college-logo.png"
-                    alt="Campus"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] font-semibold text-[#52645F] dark:text-gray-400 pt-1">
-                <span>Assigned Pickup Stops</span>
-                <span className="text-[#126548] dark:text-emerald-400 font-bold">
-                  {institutionName}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </motion.div>
+      {/* Compact Header */}
+      <div>
+        <h1 className="text-2xl font-extrabold text-[#162F2B] dark:text-white tracking-tight">
+          Dashboard
+        </h1>
+        <p className="text-sm text-[#52645F] dark:text-gray-400 mt-1">
+          Welcome back, {user?.full_name}. Here&apos;s your fleet &amp; transit overview.
+        </p>
+      </div>
 
       {/* Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
