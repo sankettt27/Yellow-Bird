@@ -1,53 +1,21 @@
 /**
  * Admin Portal Settings Page — Clean Institution Info / Profile view
- * with explicit Edit mode toggle for contact details and campus GPS coordinates.
+ * with explicit Edit mode toggle for contact and institutional details.
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
-import 'leaflet/dist/leaflet.css';
 import {
-  Building2, Save, MapPin, RefreshCw, Compass, Pencil, X,
+  Building2, Save, MapPin, RefreshCw, Pencil, X,
   Phone, Mail, Globe, Clock, CheckCircle2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
 import {
-  collegeLogoIcon,
   DEFAULT_COLLEGE_COORDS,
   DEFAULT_COLLEGE_NAME,
   resolveCollegeCoords,
 } from '@/lib/collegeMarker';
-
-function CampusMapRecenter({ coords }: { coords: [number, number] }) {
-  const map = useMap();
-  const prevKey = useRef('');
-  useEffect(() => {
-    const key = `${coords[0].toFixed(5)},${coords[1].toFixed(5)}`;
-    if (prevKey.current !== key) {
-      prevKey.current = key;
-      map.setView(coords, Math.max(map.getZoom(), 15), { animate: true });
-    }
-  }, [coords, map]);
-  return null;
-}
-
-function CampusMapClick({
-  enabled,
-  onPick,
-}: {
-  enabled: boolean;
-  onPick: (lat: number, lng: number) => void;
-}) {
-  useMapEvents({
-    click(e) {
-      if (!enabled) return;
-      onPick(Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6)));
-    },
-  });
-  return null;
-}
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
@@ -145,7 +113,6 @@ export function SettingsPage() {
     },
   });
 
-  const resolvedMapCoords = resolveCollegeCoords(schoolForm.latitude, schoolForm.longitude);
   const displayName = schoolForm.name.trim() || DEFAULT_COLLEGE_NAME;
   const locationLine = [schoolForm.city.trim(), schoolForm.state.trim()]
     .filter(Boolean)
@@ -415,151 +382,10 @@ export function SettingsPage() {
         )}
       </div>
 
-      {/* Campus Map Location */}
-      <div className="p-6 rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 dark:border-gray-800 pb-3.5">
-          <div className="flex items-center gap-2.5">
-            <MapPin className="w-5 h-5 text-brand-500" />
-            <div>
-              <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                Campus Map Location
-              </h2>
-              <p className="text-xs text-gray-500">
-                {isEditing
-                  ? 'Click anywhere on the map or auto-detect GPS to update campus coordinates'
-                  : 'Verified campus pin location used across live maps in Admin and mobile apps'}
-              </p>
-            </div>
-          </div>
-
-          {isEditing && (
-            <button
-              type="button"
-              onClick={() => {
-                if (navigator.geolocation) {
-                  toast.loading('Acquiring current GPS location...', { id: 'gps-geo' });
-                  navigator.geolocation.getCurrentPosition(
-                    (pos) => {
-                      setSchoolForm((prev) => ({
-                        ...prev,
-                        latitude: Number(pos.coords.latitude.toFixed(6)),
-                        longitude: Number(pos.coords.longitude.toFixed(6)),
-                      }));
-                      toast.success('Updated campus GPS coordinates!', { id: 'gps-geo' });
-                    },
-                    (err) => toast.error(`GPS Acquisition Failed: ${err.message}`, { id: 'gps-geo' }),
-                  );
-                } else {
-                  toast.error('Geolocation is not supported by your browser');
-                }
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400 border border-brand-500/20 text-xs font-semibold hover:bg-brand-500/20 transition-colors self-start sm:self-auto"
-            >
-              <Compass className="w-3.5 h-3.5" /> Auto-Detect GPS Location
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-          <div className="lg:col-span-2 h-60 rounded-xl overflow-hidden border border-gray-200 dark:border-gray-700">
-            <MapContainer
-              center={resolvedMapCoords}
-              zoom={15}
-              style={{ width: '100%', height: '100%' }}
-            >
-              <TileLayer
-                url="https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
-                attribution='&copy; Google Maps'
-              />
-              <CampusMapRecenter coords={resolvedMapCoords} />
-              <CampusMapClick
-                enabled={isEditing}
-                onPick={(lat, lng) =>
-                  setSchoolForm((prev) => ({ ...prev, latitude: lat, longitude: lng }))
-                }
-              />
-              <Marker position={resolvedMapCoords} icon={collegeLogoIcon}>
-                <Popup>
-                  <div className="p-0.5 text-center text-xs">
-                    <p className="font-bold m-0">{displayName}</p>
-                    <p className="text-[10px] text-gray-500 m-0">Campus Location</p>
-                  </div>
-                </Popup>
-              </Marker>
-            </MapContainer>
-          </div>
-
-          {!isEditing ? (
-            <div className="space-y-3">
-              <div className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/40 border border-gray-100 dark:border-gray-800">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
-                  Latitude
-                </p>
-                <p className="text-sm font-mono font-bold text-gray-900 dark:text-white mt-1">
-                  {Number(resolvedMapCoords[0]).toFixed(6)}
-                </p>
-              </div>
-              <div className="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/40 border border-gray-100 dark:border-gray-800">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
-                  Longitude
-                </p>
-                <p className="text-sm font-mono font-bold text-gray-900 dark:text-white mt-1">
-                  {Number(resolvedMapCoords[1]).toFixed(6)}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1.5">
-                  Latitude
-                </label>
-                <input
-                  type="number"
-                  step="0.000001"
-                  value={schoolForm.latitude}
-                  onChange={(e) => setSchoolForm({ ...schoolForm, latitude: Number(e.target.value) })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white text-xs font-semibold outline-none focus:ring-2 focus:ring-brand-500/30"
-                  placeholder="e.g. 19.935500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1.5">
-                  Longitude
-                </label>
-                <input
-                  type="number"
-                  step="0.000001"
-                  value={schoolForm.longitude}
-                  onChange={(e) => setSchoolForm({ ...schoolForm, longitude: Number(e.target.value) })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white text-xs font-semibold outline-none focus:ring-2 focus:ring-brand-500/30"
-                  placeholder="e.g. 73.575000"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setSchoolForm((prev) => ({
-                    ...prev,
-                    latitude: DEFAULT_COLLEGE_COORDS[0],
-                    longitude: DEFAULT_COLLEGE_COORDS[1],
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
-              >
-                Reset to Sapkal Campus Default
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
       {isEditing && (
         <div className="p-4 rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <span className="text-xs text-gray-500">
-            Save your updates to apply them across live tracking maps and mobile portals.
+            Save your updates to apply them across SKH Transit portals.
           </span>
           <div className="flex items-center gap-2.5">
             <button

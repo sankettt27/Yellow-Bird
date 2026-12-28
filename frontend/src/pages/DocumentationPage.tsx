@@ -297,9 +297,9 @@ export function DocumentationPage() {
                         Desktop &amp; Web Portal
                       </td>
                       <td className="px-4 py-3.5">
-                        Configure Institution Profile &amp; Campus Map pin; enroll Users, Drivers,
-                        Students, and Staff (including bulk Excel upload); manage Buses, Routes, and
-                        Bus Stops; monitor Live Fleet Tracking and replay completed Trips.
+                        Configure the Institution Profile; enroll Users, Drivers, Students, and
+                        Staff (including bulk Excel upload); manage Buses, Routes, and Bus Stops;
+                        monitor Live Fleet Tracking and replay completed Trips.
                       </td>
                     </tr>
                     <tr>
@@ -417,17 +417,14 @@ export function DocumentationPage() {
                   <div className="mb-2 flex items-center gap-2">
                     <Settings className="h-4 w-4 text-slate-700" />
                     <h3 className="text-sm font-bold text-slate-900">
-                      Institution Profile &amp; Campus Map Settings
+                      Institution Profile Settings
                     </h3>
                   </div>
                   <p className="text-xs leading-relaxed text-slate-600">
-                    Displays your verified college profile (Name, Admin Email, Support Phone,
-                    Address, City, State, Timezone) in read-only mode by default. Click{' '}
-                    <strong>Edit Profile</strong> to update institutional details or reposition the{' '}
-                    <strong>Campus Map Location</strong> pin via interactive map click or{' '}
-                    <strong>Auto-Detect GPS Location</strong>; updated coordinates place the
-                    college crest accurately across Admin, Driver, Coordinator, Student, and Staff
-                    maps.
+                    Displays your verified college profile (Name, Support Phone, Admin Email,
+                    Official Website, Timezone, City &amp; State, and Campus Address) in read-only
+                    mode by default. Click <strong>Edit Profile</strong> to update institutional
+                    contact and address details across SKH Transit portals.
                   </p>
                 </div>
               </div>
