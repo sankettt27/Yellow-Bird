@@ -4,7 +4,6 @@
  * Separate from the Windows Admin Portal (`/admin`) and Android Flutter APK (`flutter_app/`).
  */
 
-import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
@@ -145,24 +144,6 @@ function NotFoundMobile() {
 }
 
 export default function AppMobile() {
-  useEffect(() => {
-    const splash = document.getElementById('skh-boot-splash');
-    if (!splash) return;
-    let removeTimer: number | undefined;
-    const fadeTimer = window.setTimeout(() => {
-      splash.style.opacity = '0';
-      splash.style.pointerEvents = 'none';
-      removeTimer = window.setTimeout(() => {
-        splash.remove();
-      }, 280);
-    }, 1050);
-
-    return () => {
-      window.clearTimeout(fadeTimer);
-      if (removeTimer) window.clearTimeout(removeTimer);
-    };
-  }, []);
-
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
