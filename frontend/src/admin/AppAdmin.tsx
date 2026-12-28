@@ -28,7 +28,6 @@ import { StudentsPage } from '@/pages/students/StudentsPage';
 import { RoutesPage } from '@/pages/routes/RoutesPage';
 import { TrackingPage } from '@/pages/tracking/TrackingPage';
 import { TripsPage } from '@/pages/trips/TripsPage';
-import { ReportsPage } from '@/pages/reports/ReportsPage';
 import { SettingsPage } from '@/pages/settings/SettingsPage';
 import { Outlet } from 'react-router-dom';
 
@@ -205,7 +204,6 @@ export default function AppAdmin() {
             <Route path="/admin/tracking" element={<TrackingPage />} />
             <Route path="/admin/trips" element={<TripsPage />} />
             <Route path="/admin/schools" element={<PlaceholderPage title="Schools" />} />
-            <Route path="/admin/reports" element={<ReportsPage />} />
             <Route path="/admin/settings" element={<SettingsPage />} />
           </Route>
 

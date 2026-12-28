@@ -29,7 +29,6 @@ const RoutesPage          = lazy(() => import('@/pages/routes/RoutesPage').then(
 const ParentsPage         = lazy(() => import('@/pages/parents/ParentsPage').then(m => ({ default: m.ParentsPage })));
 const TripsPage           = lazy(() => import('@/pages/trips/TripsPage').then(m => ({ default: m.TripsPage })));
 const TrackingPage        = lazy(() => import('@/pages/tracking/TrackingPage').then(m => ({ default: m.TrackingPage })));
-const ReportsPage         = lazy(() => import('@/pages/reports/ReportsPage').then(m => ({ default: m.ReportsPage })));
 const SettingsPage        = lazy(() => import('@/pages/settings/SettingsPage').then(m => ({ default: m.SettingsPage })));
 // Driver portal
 const DriverDashboard     = lazy(() => import('@/pages/driver/DriverDashboard').then(m => ({ default: m.DriverDashboard })));
@@ -106,7 +105,6 @@ function App() {
               <Route path="/schools" element={<PlaceholderPage title="Schools" />} />
               <Route path="/trips" element={<TripsPage />} />
               <Route path="/notifications" element={<ParentAlertsPage />} />
-              <Route path="/reports" element={<ReportsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>
 
