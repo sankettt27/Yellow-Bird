@@ -17,6 +17,11 @@ import {
   RefreshCw, ChevronDown, ChevronUp, LocateFixed,
 } from 'lucide-react';
 import api from '@/lib/api';
+import {
+  collegeLogoIcon,
+  DEFAULT_COLLEGE_NAME,
+  resolveCollegeCoords,
+} from '@/lib/collegeMarker';
 import { WebSocketManager } from '@/lib/socket';
 import { subscribeBusFromFirebase, type BusTelemetryStatus } from '@/lib/firebaseLive';
 import { fetchParentView, isMobileRuntime, subscribeParentView } from '@/lib/firebaseMobile';
@@ -113,22 +118,9 @@ function makeStopIcon() {
   });
 }
 
-// Blue School Icon
+// College Logo Icon
 function makeSchoolIcon() {
-  return L.divIcon({
-    html: `
-      <div style="position:relative;width:44px;height:44px;">
-        <div style="position:absolute;inset:2px;background:#3b82f6;border-radius:12px;border:3px solid white;box-shadow:0 3px 8px rgba(0,0,0,0.25);display:flex;align-items:center;justify-content:center;">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>
-          </svg>
-        </div>
-      </div>`,
-    className: '',
-    iconSize: [44, 44],
-    iconAnchor: [22, 22],
-    popupAnchor: [0, -22],
-  });
+  return collegeLogoIcon;
 }
 
 export interface FlyTarget {
@@ -446,17 +438,15 @@ export function ParentTrackingTab() {
               </Marker>
             )}
 
-            {/* School marker */}
-            {child?.school_lat && child?.school_lng && (
-              <Marker position={[child.school_lat, child.school_lng]} icon={makeSchoolIcon()}>
-                <Popup>
-                  <div className="text-center">
-                    <p className="font-bold text-xs text-[#35433B]">School campus</p>
-                    <p className="text-[11px] text-gray-500 mt-0.5">Destination</p>
-                  </div>
-                </Popup>
-              </Marker>
-            )}
+            {/* School / College Logo marker */}
+            <Marker position={resolveCollegeCoords(child?.school_lat, child?.school_lng)} icon={makeSchoolIcon()}>
+              <Popup>
+                <div className="text-center">
+                  <p className="font-bold text-xs text-[#35433B]">{child?.school_name || DEFAULT_COLLEGE_NAME}</p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">Destination Campus</p>
+                </div>
+              </Popup>
+            </Marker>
 
             {/* Live bus marker (STRICT: ONLY rendered when live trip is active) */}
             {showBusMarker && (

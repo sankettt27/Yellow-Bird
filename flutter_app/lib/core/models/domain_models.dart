@@ -355,6 +355,7 @@ class DirectionRouteGeometry {
     this.totalDistanceKm = 0.0,
     this.totalDurationMinutes = 0.0,
     this.isRoadGeometry = false,
+    this.stopsSignature = '',
   });
 
   final String routeId;
@@ -365,6 +366,18 @@ class DirectionRouteGeometry {
   final double totalDistanceKm;
   final double totalDurationMinutes;
   final bool isRoadGeometry;
+  final String stopsSignature;
+
+  static String computeStopsSignature(RouteSummary route, TripDirection direction) {
+    final ordered = route.orderedStopsFor(direction);
+    final buffer = StringBuffer('${route.id}:${route.version}:${direction.wireValue}:${ordered.length}:');
+    for (final s in ordered) {
+      buffer.write(
+        '${s.stopId}|${s.name.trim()}|${s.latitude.toStringAsFixed(5)},${s.longitude.toStringAsFixed(5)};',
+      );
+    }
+    return buffer.toString();
+  }
 }
 
 class BusTelemetrySnapshot {
@@ -505,6 +518,9 @@ class RiderProfile {
     this.dropStopId,
     this.dropStopName,
     this.departmentOrClass,
+    this.schoolName,
+    this.schoolLatitude,
+    this.schoolLongitude,
   });
 
   final String userId;
@@ -520,6 +536,34 @@ class RiderProfile {
   final String? dropStopId;
   final String? dropStopName;
   final String? departmentOrClass;
+  final String? schoolName;
+  final double? schoolLatitude;
+  final double? schoolLongitude;
+
+  RiderProfile withSchoolLocation({
+    String? schoolName,
+    double? schoolLatitude,
+    double? schoolLongitude,
+  }) {
+    return RiderProfile(
+      userId: userId,
+      role: role,
+      fullName: fullName,
+      schoolId: schoolId,
+      assignedBusId: assignedBusId,
+      assignedBusNumber: assignedBusNumber,
+      assignedRouteId: assignedRouteId,
+      assignedRouteName: assignedRouteName,
+      pickupStopId: pickupStopId,
+      pickupStopName: pickupStopName,
+      dropStopId: dropStopId,
+      dropStopName: dropStopName,
+      departmentOrClass: departmentOrClass,
+      schoolName: schoolName ?? this.schoolName,
+      schoolLatitude: schoolLatitude ?? this.schoolLatitude,
+      schoolLongitude: schoolLongitude ?? this.schoolLongitude,
+    );
+  }
 
   String? stopIdForDirection(TripDirection direction) {
     if (direction == TripDirection.collegeToHome) {

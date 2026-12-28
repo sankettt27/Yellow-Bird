@@ -457,6 +457,87 @@ class BidirectionalTripEngine {
     return (wx * vx + wy * vy) / lenSq;
   }
 
+  /// Reconciles live [state] onto an updated [RouteSummary] stop sequence
+  /// while preserving visited/active stop progress and corridor envelopes.
+  static BidirectionalProgressState mergeUpdatedStops({
+    required BidirectionalProgressState state,
+    required List<BusStopItem> canonicalStops,
+  }) {
+    final freshBase = buildInitialTimeline(
+      canonicalStops: canonicalStops,
+      direction: state.direction,
+    );
+    if (freshBase.isEmpty) {
+      return _unchanged(state);
+    }
+
+    final byId = <String, StopProgressItem>{};
+    final byName = <String, StopProgressItem>{};
+    for (final item in state.timeline) {
+      final sid = item.stop.stopId.trim();
+      final key = item.stop.name.trim().toLowerCase();
+      if (sid.isNotEmpty) byId[sid] = item;
+      if (key.isNotEmpty) byName.putIfAbsent(key, () => item);
+    }
+
+    final merged = <StopProgressItem>[];
+    for (var i = 0; i < freshBase.length; i++) {
+      final base = freshBase[i];
+      final isLast = i == freshBase.length - 1;
+      final prev = byId[base.stop.stopId.trim()] ??
+          byName[base.stop.name.trim().toLowerCase()];
+      if (prev == null) {
+        merged.add(base);
+        continue;
+      }
+      var status = prev.status;
+      if (isLast) {
+        if (status != StopStatus.atStop && status != StopStatus.covered) {
+          status = StopStatus.destination;
+        }
+      } else if (status == StopStatus.destination) {
+        status = StopStatus.upcoming;
+      }
+      merged.add(
+        base.copyWith(
+          status: status,
+          actualArrivalAt: prev.actualArrivalAt,
+          actualDepartureAt: prev.actualDepartureAt,
+          isAssignedStop: prev.isAssignedStop,
+        ),
+      );
+    }
+
+    final activeIdx = merged.indexWhere((e) => e.status == StopStatus.atStop);
+    String? currentName;
+    for (final item in merged) {
+      if (item.status == StopStatus.atStop || item.status == StopStatus.covered) {
+        currentName = item.stop.name;
+      }
+    }
+    String? upcomingName;
+    for (final item in merged) {
+      if (item.status == StopStatus.arriving ||
+          item.status == StopStatus.upcoming ||
+          item.status == StopStatus.destination) {
+        upcomingName = item.stop.name;
+        break;
+      }
+    }
+
+    return BidirectionalProgressState(
+      direction: state.direction,
+      timeline: List.unmodifiable(merged),
+      lastSampleTime: state.lastSampleTime,
+      lastFix: state.lastFix,
+      activeStopIndex: activeIdx >= 0 ? activeIdx : null,
+      currentStopName: currentName,
+      upcomingStopName: upcomingName,
+      stopEnvelopes: state.stopEnvelopes,
+      changed: true,
+    );
+  }
+
   static BidirectionalProgressState _unchanged(BidirectionalProgressState state) {
     return BidirectionalProgressState(
       direction: state.direction,

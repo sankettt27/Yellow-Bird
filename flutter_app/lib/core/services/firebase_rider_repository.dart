@@ -51,37 +51,65 @@ class FirebaseRiderRepository implements RiderRepository {
       return null;
     }
 
+    RiderProfile? resolved;
     if (_canUseFirestore) {
       try {
         final riderSnap = await FirestoreReadHelper.getDocFast(
           _firestore.collection('rider_views').doc(user.id),
         );
         if (riderSnap != null && riderSnap.exists && riderSnap.data() != null) {
-          return parseRiderView(user, riderSnap.data()!);
+          resolved = parseRiderView(user, riderSnap.data()!);
         }
       } on FirebaseException catch (e) {
         if (e.code != 'permission-denied') rethrow;
       }
 
-      // Backwards-compatible transition read for migrated Student/Parent records (§11, §17).
-      try {
-        final parentSnap = await FirestoreReadHelper.getDocFast(
-          _firestore.collection('parent_views').doc(user.id),
-        );
-        if (parentSnap != null && parentSnap.exists && parentSnap.data() != null) {
-          return parseParentTransitionView(user, parentSnap.data()!);
+      if (resolved == null) {
+        // Backwards-compatible transition read for migrated Student/Parent records (§11, §17).
+        try {
+          final parentSnap = await FirestoreReadHelper.getDocFast(
+            _firestore.collection('parent_views').doc(user.id),
+          );
+          if (parentSnap != null && parentSnap.exists && parentSnap.data() != null) {
+            resolved = parseParentTransitionView(user, parentSnap.data()!);
+          }
+        } on FirebaseException catch (e) {
+          if (e.code != 'permission-denied') rethrow;
         }
-      } on FirebaseException catch (e) {
-        if (e.code != 'permission-denied') rethrow;
       }
     }
 
-    return RiderProfile(
+    resolved ??= RiderProfile(
       userId: user.id,
       role: user.role,
       fullName: user.fullName,
       schoolId: user.schoolId,
     );
+    return _attachSchoolCoordinates(resolved);
+  }
+
+  Future<RiderProfile> _attachSchoolCoordinates(RiderProfile profile) async {
+    final schoolId = profile.schoolId?.trim() ?? '';
+    if (!_canUseFirestore || schoolId.isEmpty || profile.schoolLatitude != null) {
+      return profile;
+    }
+    try {
+      final snap = await FirestoreReadHelper.getDocFast(
+        _firestore.collection('schools').doc(schoolId),
+      );
+      final data = snap?.data();
+      if (data == null) return profile;
+      final lat = (data['latitude'] as num?)?.toDouble();
+      final lng = (data['longitude'] as num?)?.toDouble();
+      final name = (data['name'] as String?)?.trim();
+      return profile.withSchoolLocation(
+        schoolName: (name != null && name.isNotEmpty) ? name : null,
+        schoolLatitude: (lat != null && lat != 0.0) ? lat : null,
+        schoolLongitude: (lng != null && lng != 0.0) ? lng : null,
+      );
+    } catch (_) {
+      return profile;
+    }
   }
 
   @override

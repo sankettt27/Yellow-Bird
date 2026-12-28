@@ -24,8 +24,11 @@ from app.core.firebase_bridge import (
     firebase_auth_delete_user,
     firestore_commit_writes,
     firestore_list_collection,
+    firestore_merge_fields,
+    firestore_query_active_route_trips,
     firestore_upsert_document,
     is_firebase_configured,
+    sync_live_bus_to_firebase,
 )
 from app.models import (
     Bus,
@@ -257,7 +260,7 @@ async def sync_all_to_firebase(
 
     active_buses_by_school: dict[str, list[dict[str, Any]]] = {}
     for b in sorted(buses, key=lambda item: item.bus_number or ""):
-        if b.status == _BusStatus.ACTIVE:
+        if b.status in (_BusStatus.ACTIVE, _BusStatus.ON_TRIP):
             active_buses_by_school.setdefault(b.school_id, []).append({
                 "id": b.id,
                 "school_id": b.school_id,
@@ -637,28 +640,17 @@ async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str
         if bus and bus.school_id != user.school_id:
             bus = None
         route = bus.assigned_route if bus else None
-        route_stops_list = (
-            [
-                {
-                    "stop_id": rs.stop.id,
-                    "name": rs.stop.name,
-                    "latitude": rs.stop.latitude,
-                    "longitude": rs.stop.longitude,
-                    "sequence_order": rs.sequence_order,
-                }
-                for rs in sorted(route.route_stops or [], key=lambda x: x.sequence_order)
-                if rs.stop
-            ]
-            if route
-            else []
-        )
+        route_stops_list = _serialize_route_stops_payload(route)
 
         from app.models.enums import BusStatus as _BusStatus
         school_buses = (
             await db.execute(
                 select(Bus)
                 .options(selectinload(Bus.assigned_route))
-                .where(Bus.school_id == user.school_id, Bus.status == _BusStatus.ACTIVE)
+                .where(
+                    Bus.school_id == user.school_id,
+                    Bus.status.in_([_BusStatus.ACTIVE, _BusStatus.ON_TRIP]),
+                )
             )
         ).scalars().all() if user.school_id else []
         school_routes = (
@@ -689,18 +681,8 @@ async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str
                 "name": r.name,
                 "version": r.version or 1,
                 "is_active": True,
-                "stops": [
-                    {
-                        "stop_id": rs.stop.id,
-                        "name": rs.stop.name,
-                        "latitude": rs.stop.latitude,
-                        "longitude": rs.stop.longitude,
-                        "sequence_order": rs.sequence_order,
-                        "landmark": rs.stop.landmark,
-                    }
-                    for rs in sorted(r.route_stops or [], key=lambda x: x.sequence_order)
-                    if rs.stop
-                ],
+                "route_geometry": r.route_geometry,
+                "stops": _serialize_route_stops_payload(r),
             }
             for r in school_routes
         ]
@@ -740,6 +722,9 @@ async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str
                     {
                         "id": route.id,
                         "name": route.name,
+                        "version": route.version or 1,
+                        "is_active": bool(route.is_active),
+                        "route_geometry": route.route_geometry,
                         "stops": route_stops_list,
                     }
                     if route
@@ -827,6 +812,434 @@ async def sync_single_user_to_firebase(db: AsyncSession, user: User) -> dict[str
             )
 
     return {"auth_ok": auth_ok, "user_ok": user_ok}
+
+
+def _serialize_route_stops_payload(route: Route | None) -> list[dict[str, Any]]:
+    if not route:
+        return []
+    return [
+        {
+            "stop_id": rs.stop.id,
+            "name": rs.stop.name,
+            "latitude": rs.stop.latitude,
+            "longitude": rs.stop.longitude,
+            "sequence_order": rs.sequence_order,
+            "landmark": rs.stop.landmark,
+        }
+        for rs in sorted(route.route_stops or [], key=lambda x: x.sequence_order)
+        if rs.stop
+    ]
+
+
+def _rebuild_active_stop_timeline(
+    *,
+    stops_payload: list[dict[str, Any]],
+    direction_wire: str,
+    existing_timeline: list[dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    is_reverse = direction_wire in ("COLLEGE_TO_HOME", "DROP", "EVENING")
+    canonical_dir = "COLLEGE_TO_HOME" if is_reverse else "HOME_TO_COLLEGE"
+    ordered_stops = list(reversed(stops_payload)) if is_reverse else list(stops_payload)
+
+    by_id: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
+    for entry in existing_timeline or []:
+        if not isinstance(entry, dict):
+            continue
+        sid = str(entry.get("stop_id") or "").strip()
+        sname = str(entry.get("stop_name") or "").strip().lower()
+        if sid:
+            by_id[sid] = entry
+        if sname and sname not in by_name:
+            by_name[sname] = entry
+
+    rebuilt: list[dict[str, Any]] = []
+    total = len(ordered_stops)
+    for idx, stop in enumerate(ordered_stops):
+        sid = str(stop.get("stop_id") or "").strip()
+        sname = str(stop.get("name") or "Stop")
+        prev = by_id.get(sid) or by_name.get(sname.strip().lower())
+        prev_status = str(prev.get("status") or "UPCOMING").upper() if prev else "UPCOMING"
+        is_last = idx == total - 1
+        if is_last:
+            status = prev_status if prev_status in ("AT_STOP", "COVERED") else "DESTINATION"
+        else:
+            status = "UPCOMING" if prev_status == "DESTINATION" else prev_status
+        rebuilt.append(
+            {
+                "stop_id": sid,
+                "stop_name": sname,
+                "latitude": stop.get("latitude", 0.0),
+                "longitude": stop.get("longitude", 0.0),
+                "sequence_order": stop.get("sequence_order", idx + 1),
+                "travel_sequence": idx + 1,
+                "direction": canonical_dir,
+                "status": status,
+                "actual_arrival_at": prev.get("actual_arrival_at") if prev else None,
+                "actual_departure_at": prev.get("actual_departure_at") if prev else None,
+            }
+        )
+
+    current_stop_name: str | None = None
+    for item in rebuilt:
+        if item["status"] in ("AT_STOP", "COVERED"):
+            current_stop_name = str(item["stop_name"])
+    upcoming_stop_name: str | None = None
+    for item in rebuilt:
+        if item["status"] in ("ARRIVING", "UPCOMING", "DESTINATION"):
+            upcoming_stop_name = str(item["stop_name"])
+            break
+
+    return rebuilt, current_stop_name, upcoming_stop_name
+
+
+async def sync_route_update_to_firebase(
+    db: AsyncSession,
+    route_id: str,
+) -> dict[str, Any]:
+    """
+    Fast targeted Firebase sync after a coordinator/admin route edit.
+    Updates `routes/{id}`, assigned `buses`, operator views, affected `rider_views`,
+    and any live `trips` / `live_buses` docs in parallel without waiting for a
+    full-school Firebase Auth + Firestore scan.
+    """
+    if not is_firebase_configured() or not route_id:
+        return {"synced": False, "updated_trips": 0}
+
+    from app.models.enums import BusStatus as _BusStatus
+
+    route = (
+        await db.execute(
+            select(Route)
+            .options(selectinload(Route.route_stops).selectinload(RouteStop.stop))
+            .where(Route.id == route_id)
+        )
+    ).scalar_one_or_none()
+    if not route:
+        return {"synced": False, "updated_trips": 0}
+
+    now_ms = int(time.time() * 1000)
+    stops_payload = _serialize_route_stops_payload(route)
+    route_version = int(route.version or 1)
+    route_status = route.status.value if hasattr(route.status, "value") else str(route.status)
+
+    merge_targets: list[tuple[str, str, dict[str, Any]]] = [
+        (
+            "routes",
+            route.id,
+            {
+                "id": route.id,
+                "school_id": route.school_id,
+                "name": route.name,
+                "version": route_version,
+                "is_active": bool(route.is_active),
+                "status": route_status,
+                "route_geometry": route.route_geometry,
+                "encoded_polyline": route.route_geometry,
+                "estimated_duration_mins": route.estimated_duration_mins,
+                "estimated_distance_km": route.estimated_distance_km,
+                "stops_count": len(stops_payload),
+                "stops": stops_payload,
+                "updated_at_ms": now_ms,
+            },
+        ),
+    ]
+
+    school_buses = (
+        await db.execute(
+            select(Bus)
+            .options(
+                selectinload(Bus.assigned_route)
+                .selectinload(Route.route_stops)
+                .selectinload(RouteStop.stop)
+            )
+            .where(
+                Bus.school_id == route.school_id,
+                Bus.status.in_([_BusStatus.ACTIVE, _BusStatus.ON_TRIP]),
+            )
+        )
+    ).scalars().all()
+    school_routes = (
+        await db.execute(
+            select(Route)
+            .options(selectinload(Route.route_stops).selectinload(RouteStop.stop))
+            .where(Route.school_id == route.school_id, Route.is_active == True)
+        )
+    ).scalars().all()
+
+    authorized_buses = [
+        {
+            "id": b.id,
+            "school_id": b.school_id,
+            "bus_number": b.bus_number,
+            "registration_number": b.registration_number,
+            "model": b.model,
+            "capacity": b.capacity,
+            "assigned_route_id": b.assigned_route_id,
+            "route_name": b.assigned_route.name if b.assigned_route else None,
+            "status": b.status.value if hasattr(b.status, "value") else str(b.status),
+        }
+        for b in sorted(school_buses, key=lambda item: item.bus_number or "")
+    ]
+    authorized_routes = [
+        {
+            "id": r.id,
+            "name": r.name,
+            "version": int(r.version or 1),
+            "is_active": True,
+            "route_geometry": r.route_geometry,
+            "stops": _serialize_route_stops_payload(r),
+        }
+        for r in school_routes
+    ]
+
+    bus_by_id: dict[str, Bus] = {}
+    route_bus_ids: set[str] = set()
+    for b in school_buses:
+        bus_by_id[b.id] = b
+        if b.assigned_route_id == route.id:
+            route_bus_ids.add(b.id)
+            merge_targets.append(
+                (
+                    "buses",
+                    b.id,
+                    {
+                        "assigned_route_id": route.id,
+                        "route_id": route.id,
+                        "route_name": route.name,
+                        "route_version": route_version,
+                        "route_geometry": route.route_geometry,
+                        "stops": stops_payload,
+                        "updated_at_ms": now_ms,
+                    },
+                )
+            )
+
+    operator_route_doc = {
+        "id": route.id,
+        "name": route.name,
+        "version": route_version,
+        "is_active": bool(route.is_active),
+        "route_geometry": route.route_geometry,
+        "stops": stops_payload,
+    }
+
+    drivers = (
+        await db.execute(
+            select(Driver)
+            .join(User, Driver.user_id == User.id)
+            .where(User.school_id == route.school_id, User.is_active == True)
+        )
+    ).scalars().all()
+    for drv in drivers:
+        op_patch: dict[str, Any] = {
+            "authorized_buses": authorized_buses,
+            "authorized_routes": authorized_routes,
+            "updated_at_ms": now_ms,
+        }
+        assigned_b = bus_by_id.get(drv.assigned_bus_id) if drv.assigned_bus_id else None
+        if assigned_b and assigned_b.assigned_route_id == route.id:
+            op_patch["route"] = operator_route_doc
+        merge_targets.append(("driver_views", drv.user_id, op_patch))
+
+    coord_users = (
+        await db.execute(
+            select(User)
+            .where(
+                User.school_id == route.school_id,
+                User.role == UserRole.BUS_COORDINATOR,
+                User.is_active == True,
+            )
+        )
+    ).scalars().all()
+    coord_assignments = (
+        await db.execute(
+            select(CoordinatorAssignment)
+            .join(User, CoordinatorAssignment.user_id == User.id)
+            .where(User.school_id == route.school_id, User.is_active == True)
+        )
+    ).scalars().all()
+    coord_bus_by_uid = {a.user_id: a.bus_id for a in coord_assignments}
+    for cu in coord_users:
+        op_patch = {
+            "authorized_buses": authorized_buses,
+            "authorized_routes": authorized_routes,
+            "updated_at_ms": now_ms,
+        }
+        assigned_bus_id = coord_bus_by_uid.get(cu.id)
+        assigned_b = bus_by_id.get(assigned_bus_id) if assigned_bus_id else None
+        if assigned_b and assigned_b.assigned_route_id == route.id:
+            op_patch["route"] = operator_route_doc
+        merge_targets.append(("coordinator_views", cu.id, op_patch))
+
+    # Sync affected Student & Staff rider_views documents.
+    single_bus_map = {bid: bus_by_id[bid] for bid in route_bus_ids if bid in bus_by_id}
+    rider_upserts: list[tuple[str, str, dict[str, Any]]] = []
+    students = (
+        await db.execute(
+            select(Student)
+            .options(
+                selectinload(Student.user),
+                selectinload(Student.pickup_stop),
+                selectinload(Student.assigned_route)
+                .selectinload(Route.route_stops)
+                .selectinload(RouteStop.stop),
+            )
+            .join(User, Student.user_id == User.id)
+            .where(User.school_id == route.school_id, User.is_active == True)
+        )
+    ).scalars().all()
+    for stu in students:
+        if stu.user and (
+            stu.assigned_route_id == route.id
+            or (stu.assigned_bus_id and stu.assigned_bus_id in route_bus_ids)
+        ):
+            rider_upserts.append(
+                ("rider_views", stu.user_id, _build_rider_view_doc(stu.user, stu, single_bus_map, now_ms))
+            )
+
+    staff_rows = (
+        await db.execute(
+            select(Staff)
+            .options(
+                selectinload(Staff.user),
+                selectinload(Staff.pickup_stop),
+                selectinload(Staff.assigned_route)
+                .selectinload(Route.route_stops)
+                .selectinload(RouteStop.stop),
+            )
+            .join(User, Staff.user_id == User.id)
+            .where(User.school_id == route.school_id, User.is_active == True)
+        )
+    ).scalars().all()
+    for stf in staff_rows:
+        if stf.user and (
+            stf.assigned_route_id == route.id
+            or (stf.assigned_bus_id and stf.assigned_bus_id in route_bus_ids)
+        ):
+            rider_upserts.append(
+                ("rider_views", stf.user_id, _build_rider_view_doc(stf.user, stf, single_bus_map, now_ms))
+            )
+
+    # Refresh any live IN_PROGRESS trips on this route so active driver & rider timelines update immediately.
+    active_trips = await firestore_query_active_route_trips(route.id)
+    live_bus_tasks: list[Any] = []
+    updated_trip_ids: set[str] = set()
+    for trip_doc in active_trips:
+        trip_id = str(trip_doc.get("id") or trip_doc.get("_doc_id") or "").strip()
+        if not trip_id:
+            continue
+        updated_trip_ids.add(trip_id)
+        dir_wire = str(trip_doc.get("direction") or trip_doc.get("trip_type") or "HOME_TO_COLLEGE").upper()
+        existing_tl = trip_doc.get("stop_timeline") if isinstance(trip_doc.get("stop_timeline"), list) else []
+        rebuilt_tl, current_stop_name, upcoming_stop_name = _rebuild_active_stop_timeline(
+            stops_payload=stops_payload,
+            direction_wire=dir_wire,
+            existing_timeline=existing_tl,
+        )
+        merge_targets.append(
+            (
+                "trips",
+                trip_id,
+                {
+                    "route_name": route.name,
+                    "route_version": route_version,
+                    "encoded_polyline": route.route_geometry,
+                    "stop_count": len(rebuilt_tl),
+                    "stop_timeline": rebuilt_tl,
+                    "current_stop_name": current_stop_name,
+                    "upcoming_stop_name": upcoming_stop_name,
+                    "updated_at_ms": now_ms,
+                },
+            )
+        )
+        t_bus_id = str(trip_doc.get("bus_id") or "").strip()
+        if t_bus_id:
+            live_bus_tasks.append(
+                sync_live_bus_to_firebase(
+                    t_bus_id,
+                    {
+                        "bus_id": t_bus_id,
+                        "trip_id": trip_id,
+                        "route_id": route.id,
+                        "route_name": route.name,
+                        "route_version": route_version,
+                        "current_stop_name": current_stop_name,
+                        "upcoming_stop_name": upcoming_stop_name,
+                        "updated_at_ms": now_ms,
+                        "heartbeat_at_ms": now_ms,
+                    },
+                )
+            )
+
+    # Fallback for PG-recorded IN_PROGRESS trips not yet indexed in Firestore query.
+    pg_trips = (
+        await db.execute(
+            select(Trip).where(Trip.route_id == route.id, Trip.status == TripStatus.IN_PROGRESS)
+        )
+    ).scalars().all()
+    for pg_t in pg_trips:
+        if pg_t.id in updated_trip_ids:
+            continue
+        dir_wire = (
+            "COLLEGE_TO_HOME"
+            if getattr(pg_t.trip_type, "value", str(pg_t.trip_type)).lower() == "drop"
+            else "HOME_TO_COLLEGE"
+        )
+        rebuilt_tl, current_stop_name, upcoming_stop_name = _rebuild_active_stop_timeline(
+            stops_payload=stops_payload,
+            direction_wire=dir_wire,
+            existing_timeline=None,
+        )
+        merge_targets.append(
+            (
+                "trips",
+                pg_t.id,
+                {
+                    "route_name": route.name,
+                    "route_version": route_version,
+                    "encoded_polyline": route.route_geometry,
+                    "stop_count": len(rebuilt_tl),
+                    "stop_timeline": rebuilt_tl,
+                    "current_stop_name": current_stop_name,
+                    "upcoming_stop_name": upcoming_stop_name,
+                    "updated_at_ms": now_ms,
+                },
+            )
+        )
+        if pg_t.bus_id:
+            live_bus_tasks.append(
+                sync_live_bus_to_firebase(
+                    pg_t.bus_id,
+                    {
+                        "bus_id": pg_t.bus_id,
+                        "trip_id": pg_t.id,
+                        "route_id": route.id,
+                        "route_name": route.name,
+                        "route_version": route_version,
+                        "current_stop_name": current_stop_name,
+                        "upcoming_stop_name": upcoming_stop_name,
+                        "updated_at_ms": now_ms,
+                        "heartbeat_at_ms": now_ms,
+                    },
+                )
+            )
+        updated_trip_ids.add(pg_t.id)
+
+    async_calls: list[Any] = [firestore_merge_fields(c, d, p) for c, d, p in merge_targets]
+    if rider_upserts:
+        async_calls.append(firestore_commit_writes(upserts=rider_upserts))
+    async_calls.extend(live_bus_tasks)
+    if async_calls:
+        await asyncio.gather(*async_calls, return_exceptions=True)
+
+    return {
+        "synced": True,
+        "route_id": route.id,
+        "route_version": route_version,
+        "updated_trips": len(updated_trip_ids),
+        "updated_riders": len(rider_upserts),
+    }
 
 
 _sync_task: asyncio.Task | None = None

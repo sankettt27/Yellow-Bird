@@ -325,6 +325,199 @@ class _YbExpandableCompartmentState extends State<YbExpandableCompartment> {
 
 /// Visual vertical stop progression row with connected track line, state node icon,
 /// assigned stop highlight, and optional actual arrival/departure caption.
+const double kDefaultCollegeLatitude = 19.9355;
+const double kDefaultCollegeLongitude = 73.5750;
+
+bool isCollegeStopName(String? name) {
+  final lower = (name ?? '').trim().toLowerCase();
+  if (lower.isEmpty) return false;
+  return lower.contains('college') ||
+      lower.contains('sapkal') ||
+      lower.contains('campus') ||
+      lower.contains('skh');
+}
+
+/// Resolves the canonical college map coordinates from route stops, configured
+/// school coordinates, or the Sapkal Knowledge Hub default location.
+({double latitude, double longitude}) resolveCollegeCoordinates({
+  double? schoolLatitude,
+  double? schoolLongitude,
+  Iterable<({String name, double latitude, double longitude})> stops = const [],
+}) {
+  for (final s in stops) {
+    if (isCollegeStopName(s.name) && !(s.latitude == 0.0 && s.longitude == 0.0)) {
+      return (latitude: s.latitude, longitude: s.longitude);
+    }
+  }
+  if (schoolLatitude != null &&
+      schoolLongitude != null &&
+      !(schoolLatitude == 0.0 && schoolLongitude == 0.0)) {
+    return (latitude: schoolLatitude, longitude: schoolLongitude);
+  }
+  return (latitude: kDefaultCollegeLatitude, longitude: kDefaultCollegeLongitude);
+}
+
+/// Circular college emblem marker (`assets/images/college-logo.png`) rendered
+/// across all Flutter maps where the college campus is located.
+class YbCollegeLogoMarker extends StatelessWidget {
+  const YbCollegeLogoMarker({
+    super.key,
+    this.size = 40,
+    this.isSelected = false,
+  });
+
+  final double size;
+  final bool isSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: isSelected ? YbColors.brand500 : YbColors.studioLiveText,
+          width: isSelected ? 3.0 : 2.2,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x40000000),
+            blurRadius: 6,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: Image.asset(
+          'assets/images/college-logo.png',
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => const Icon(
+            Icons.school_rounded,
+            size: 20,
+            color: YbColors.studioInk,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Per-row visual state along the vertical stop timeline rail so a live trip
+/// shows a moving bus symbol and progressed path line from stop to stop.
+class StopRailVisualState {
+  const StopRailVisualState({
+    this.topLineActive = false,
+    this.bottomLineActive = false,
+    this.busAtNode = false,
+    this.busOnIncomingSegment = false,
+  });
+
+  final bool topLineActive;
+  final bool bottomLineActive;
+  final bool busAtNode;
+  final bool busOnIncomingSegment;
+}
+
+/// Computes progressive line highlighting and the active bus position across
+/// [timeline] stops (either paused at a stop or moving between two stops).
+List<StopRailVisualState> computeStopRailStates(
+  List<StopProgressItem> timeline, {
+  required bool isLiveTrip,
+}) {
+  if (!isLiveTrip || timeline.isEmpty) {
+    return List<StopRailVisualState>.filled(
+      timeline.length,
+      const StopRailVisualState(),
+      growable: false,
+    );
+  }
+
+  final n = timeline.length;
+  final atStopIdx = timeline.indexWhere((e) => e.status == StopStatus.atStop);
+  final lastPassedIdx = timeline.lastIndexWhere(
+    (e) => e.status == StopStatus.covered || e.status == StopStatus.missed,
+  );
+  final arrivingIdx = timeline.indexWhere((e) => e.status == StopStatus.arriving);
+
+  int? busNodeIdx;
+  int? busIncomingIdx;
+  int progressedStopBoundary = -1;
+
+  if (atStopIdx >= 0) {
+    busNodeIdx = atStopIdx;
+    progressedStopBoundary = atStopIdx;
+  } else if (lastPassedIdx >= n - 1) {
+    busNodeIdx = n - 1;
+    progressedStopBoundary = n - 1;
+  } else if (lastPassedIdx >= 0) {
+    final targetIdx = arrivingIdx > lastPassedIdx ? arrivingIdx : lastPassedIdx + 1;
+    busIncomingIdx = targetIdx.clamp(1, n - 1);
+    progressedStopBoundary = lastPassedIdx;
+  } else if (arrivingIdx > 0) {
+    busIncomingIdx = arrivingIdx;
+    progressedStopBoundary = 0;
+  } else {
+    busNodeIdx = 0;
+    progressedStopBoundary = 0;
+  }
+
+  return List<StopRailVisualState>.generate(
+    n,
+    (i) {
+      final topActive = i > 0 &&
+          (i <= progressedStopBoundary ||
+              (busIncomingIdx != null && i <= busIncomingIdx));
+      final bottomActive = i < n - 1 &&
+          (i < progressedStopBoundary ||
+              (busIncomingIdx != null && i < busIncomingIdx));
+      return StopRailVisualState(
+        topLineActive: topActive,
+        bottomLineActive: bottomActive,
+        busAtNode: busNodeIdx == i,
+        busOnIncomingSegment: busIncomingIdx == i,
+      );
+    },
+    growable: false,
+  );
+}
+
+class _RailBusBadge extends StatelessWidget {
+  const _RailBusBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 28,
+      height: 28,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: YbColors.brand400,
+        shape: BoxShape.circle,
+        border: Border.all(color: YbColors.studioInk, width: 2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x40926610),
+            blurRadius: 6,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Image.asset(
+        'assets/images/bus-icon.png',
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => const Icon(
+          Icons.directions_bus_rounded,
+          size: 14,
+          color: YbColors.studioInk,
+        ),
+      ),
+    );
+  }
+}
+
 class YbStopTimelineRailRow extends StatelessWidget {
   const YbStopTimelineRailRow({
     super.key,
@@ -334,6 +527,10 @@ class YbStopTimelineRailRow extends StatelessWidget {
     this.isHighlighted = false,
     this.timeSubtitle,
     this.onTap,
+    this.topLineActive = false,
+    this.bottomLineActive = false,
+    this.busAtNode = false,
+    this.busOnIncomingSegment = false,
   });
 
   final StopProgressItem item;
@@ -342,6 +539,10 @@ class YbStopTimelineRailRow extends StatelessWidget {
   final bool isHighlighted;
   final String? timeSubtitle;
   final VoidCallback? onTap;
+  final bool topLineActive;
+  final bool bottomLineActive;
+  final bool busAtNode;
+  final bool busOnIncomingSegment;
 
   @override
   Widget build(BuildContext context) {
@@ -372,7 +573,9 @@ class YbStopTimelineRailRow extends StatelessWidget {
       dotBorderColor = Colors.white;
     }
 
-    const lineColor = Color(0xFFD7DFD7);
+    const inactiveLineColor = Color(0xFFD7DFD7);
+    const activeLineColor = YbColors.studioLiveText;
+    const transitSegmentColor = YbColors.brand500;
 
     return Semantics(
       button: onTap != null,
@@ -383,36 +586,75 @@ class YbStopTimelineRailRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(
-              width: 30,
+              width: 34,
               child: Column(
                 children: [
                   Expanded(
-                    child: Container(
-                      width: 3,
-                      color: isFirst ? Colors.transparent : lineColor,
-                    ),
-                  ),
-                  Container(
-                    width: 24,
-                    height: 24,
-                    decoration: BoxDecoration(
-                      color: dotColor,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: dotBorderColor, width: 5),
-                      boxShadow: isNext && !item.isAssignedStop
-                          ? const [
-                              BoxShadow(
-                                color: Color(0xFF926610),
-                                spreadRadius: 2,
+                    flex: busOnIncomingSegment ? 3 : 1,
+                    child: busOnIncomingSegment && !isFirst
+                        ? Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Column(
+                                children: [
+                                  Expanded(
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 350),
+                                      curve: Curves.easeOutCubic,
+                                      width: 4,
+                                      color: activeLineColor,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 350),
+                                      curve: Curves.easeOutCubic,
+                                      width: 4,
+                                      color: transitSegmentColor,
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ]
-                          : null,
-                    ),
+                              const _RailBusBadge(key: ValueKey('yb-rail-bus-moving')),
+                            ],
+                          )
+                        : AnimatedContainer(
+                            duration: const Duration(milliseconds: 350),
+                            curve: Curves.easeOutCubic,
+                            width: topLineActive ? 4 : 3,
+                            color: isFirst
+                                ? Colors.transparent
+                                : (topLineActive ? activeLineColor : inactiveLineColor),
+                          ),
                   ),
+                  busAtNode
+                      ? const _RailBusBadge(key: ValueKey('yb-rail-bus-at-stop'))
+                      : AnimatedContainer(
+                          duration: const Duration(milliseconds: 300),
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: dotColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: dotBorderColor, width: 5),
+                            boxShadow: isNext && !item.isAssignedStop
+                                ? const [
+                                    BoxShadow(
+                                      color: Color(0xFF926610),
+                                      spreadRadius: 2,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                        ),
                   Expanded(
-                    child: Container(
-                      width: 3,
-                      color: isLast ? Colors.transparent : lineColor,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 350),
+                      curve: Curves.easeOutCubic,
+                      width: bottomLineActive ? 4 : 3,
+                      color: isLast
+                          ? Colors.transparent
+                          : (bottomLineActive ? activeLineColor : inactiveLineColor),
                     ),
                   ),
                 ],
@@ -421,7 +663,10 @@ class YbStopTimelineRailRow extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.only(bottom: 6),
+                padding: EdgeInsets.only(
+                  top: busOnIncomingSegment && !isFirst ? 22 : 0,
+                  bottom: 6,
+                ),
                 child: InkWell(
                   onTap: onTap,
                   borderRadius: BorderRadius.circular(YbSpacing.radiusMd),

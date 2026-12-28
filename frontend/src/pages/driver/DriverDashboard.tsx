@@ -6,7 +6,7 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { MapContainer, TileLayer, Marker, Circle, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Circle, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -22,6 +22,7 @@ import { useRouteBuilderStore } from '@/stores/routeBuilderStore';
 import { DriverBusTab } from './DriverBusTab';
 import { LiveRouteBuilder } from './LiveRouteBuilder';
 import api from '@/lib/api';
+import { collegeLogoIcon, DEFAULT_COLLEGE_COORDS, DEFAULT_COLLEGE_NAME } from '@/lib/collegeMarker';
 import { fetchDriverView, isMobileRuntime } from '@/lib/firebaseMobile';
 import {
   checkTrackingReadiness,
@@ -163,6 +164,14 @@ function DriverLiveMap({ lat, lng, accuracy }: { lat: number; lng: number; accur
             pathOptions={{ color: '#3b82f6', fillColor: '#3b82f6', fillOpacity: 0.15, weight: 1 }}
           />
         )}
+        <Marker position={DEFAULT_COLLEGE_COORDS} icon={collegeLogoIcon}>
+          <Popup>
+            <div className="p-0.5 text-center text-xs">
+              <p className="font-bold m-0">{DEFAULT_COLLEGE_NAME}</p>
+              <p className="text-[10px] text-gray-500 m-0">College Campus</p>
+            </div>
+          </Popup>
+        </Marker>
         <Marker position={[lat, lng]} icon={makeDriverMarkerIcon()} />
       </MapContainer>
 

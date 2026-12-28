@@ -13,7 +13,7 @@ from app.api.deps import require_role
 from app.api.routes.driver_routes import _calculate_and_store_route
 from app.core.database import get_db
 from app.core.firebase_bridge import firestore_commit_writes
-from app.core.firebase_sync import schedule_firebase_sync, sync_all_to_firebase
+from app.core.firebase_sync import schedule_firebase_sync, sync_route_update_to_firebase
 from app.models import (
     Bus,
     BusStop,
@@ -339,10 +339,11 @@ async def update_approved_route(
     ).scalar_one()
 
     try:
-        await sync_all_to_firebase(db, include_auth=False)
+        await sync_route_update_to_firebase(db, route.id)
     except Exception:
         schedule_firebase_sync()
 
+    route_summary = _serialize_route_summary(route)
     affected_buses = (
         await db.execute(select(Bus).where(Bus.assigned_route_id == route.id))
     ).scalars().all()
@@ -354,7 +355,9 @@ async def update_approved_route(
                 payload={
                     "message": "Bus coordinator updated route stop sequence.",
                     "route_id": route.id,
+                    "route_name": route.name,
                     "version": route.version,
+                    "stops": route_summary["stops"],
                 },
             )
         except Exception:
@@ -363,5 +366,5 @@ async def update_approved_route(
     return {
         "status": "updated",
         "requires_admin_approval": False,
-        "route": _serialize_route_summary(route),
+        "route": route_summary,
     }

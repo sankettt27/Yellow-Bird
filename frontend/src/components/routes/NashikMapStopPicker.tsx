@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { MapContainer, Marker, Polyline, TileLayer, useMap, useMapEvents } from 'react-leaflet';
+import { useQuery } from '@tanstack/react-query';
+import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Layers, Loader2, MapPin, Search, X } from 'lucide-react';
+import api from '@/lib/api';
+import {
+  collegeLogoIcon,
+  DEFAULT_COLLEGE_NAME,
+  resolveCollegeCoords,
+} from '@/lib/collegeMarker';
 import {
   CURATED_NASHIK_LANDMARKS,
   fetchNearbyNashikLandmarks,
@@ -51,6 +58,16 @@ interface NashikMapStopPickerProps {
   }) => void;
 }
 
+function isCollegeStopName(name?: string): boolean {
+  const lower = (name ?? '').trim().toLowerCase();
+  return (
+    lower.includes('college') ||
+    lower.includes('sapkal') ||
+    lower.includes('campus') ||
+    lower.includes('skh')
+  );
+}
+
 function createPinIcon(label?: string, isSelected = false) {
   const bg = isSelected ? '#d97706' : '#111827';
   const size = isSelected ? 30 : 24;
@@ -70,6 +87,49 @@ function createLandmarkLabelIcon(name: string) {
     iconAnchor: [65, 11],
     html: `<div style="background:rgba(255,255,255,0.95);color:#111827;border:1px solid #f59e0b;border-radius:9999px;padding:1px 7px;font-size:10px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:130px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,0.18);cursor:pointer;">${safe}</div>`,
   });
+}
+
+function CollegeLocationMarker({
+  existingStops,
+  onSelectCollege,
+}: {
+  existingStops: ManualStopDraft[];
+  onSelectCollege: (lat: number, lng: number, label: string) => void;
+}) {
+  const { data: settingsData } = useQuery({
+    queryKey: ['admin-settings'],
+    queryFn: async () => {
+      const res = await api.get('/settings');
+      return res.data;
+    },
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+  const matchedStop = existingStops.find((s) => isCollegeStopName(s.name));
+  const [collegeLat, collegeLng] = matchedStop
+    ? [matchedStop.latitude, matchedStop.longitude]
+    : resolveCollegeCoords(
+        settingsData?.school?.latitude,
+        settingsData?.school?.longitude,
+      );
+  const schoolName = settingsData?.school?.name || DEFAULT_COLLEGE_NAME;
+
+  return (
+    <Marker
+      position={[collegeLat, collegeLng]}
+      icon={collegeLogoIcon}
+      eventHandlers={{
+        click: () => onSelectCollege(collegeLat, collegeLng, 'College Campus'),
+      }}
+    >
+      <Popup>
+        <div className="p-0.5 text-center text-xs">
+          <p className="font-bold m-0">{schoolName}</p>
+          <p className="text-[10px] text-gray-500 m-0">College Campus</p>
+        </div>
+      </Popup>
+    </Marker>
+  );
 }
 
 function MapCameraSync({ latitude, longitude }: { latitude: number; longitude: number }) {
@@ -260,6 +320,12 @@ export function NashikMapStopPicker({
               icon={createPinIcon(String(idx + 1), false)}
             />
           ))}
+          <CollegeLocationMarker
+            existingStops={existingStops}
+            onSelectCollege={(lat, lng, label) =>
+              onSelectPoint({ latitude: lat, longitude: lng, suggestedName: label })
+            }
+          />
           <Marker
             position={[latitude, longitude]}
             icon={createPinIcon('+', true)}

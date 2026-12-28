@@ -22,12 +22,18 @@ class MapStopPickerScreen extends StatefulWidget {
     required this.operatorRepository,
     this.searchService,
     this.initialCenter,
+    this.schoolLatitude,
+    this.schoolLongitude,
+    this.tileProvider,
   });
 
   final List<RouteDraftStop> existingStops;
   final OperatorRepository operatorRepository;
   final NashikLandmarkSearchService? searchService;
   final LatLng? initialCenter;
+  final double? schoolLatitude;
+  final double? schoolLongitude;
+  final TileProvider? tileProvider;
 
   @override
   State<MapStopPickerScreen> createState() => _MapStopPickerScreenState();
@@ -203,6 +209,13 @@ class _MapStopPickerScreenState extends State<MapStopPickerScreen> {
             limit: 10,
           );
 
+    final collegeCoords = resolveCollegeCoordinates(
+      schoolLatitude: widget.schoolLatitude,
+      schoolLongitude: widget.schoolLongitude,
+      stops: widget.existingStops.map(
+        (s) => (name: s.name, latitude: s.latitude, longitude: s.longitude),
+      ),
+    );
     return Scaffold(
       backgroundColor: YbColors.surfaceWarm,
       appBar: AppBar(
@@ -280,6 +293,7 @@ class _MapStopPickerScreenState extends State<MapStopPickerScreen> {
                     TileLayer(
                       urlTemplate: _layerMode.urlTemplate,
                       userAgentPackageName: 'com.yellowbird.app',
+                      tileProvider: widget.tileProvider,
                     ),
                     if (existingLatLngs.length >= 2)
                       PolylineLayer(
@@ -354,13 +368,36 @@ class _MapStopPickerScreenState extends State<MapStopPickerScreen> {
                             ),
                           ),
                         Marker(
-                          key: const ValueKey<String>('selected_manual_pin'),
+                          point: LatLng(collegeCoords.latitude, collegeCoords.longitude),
+                          width: 42,
+                          height: 42,
+                          child: GestureDetector(
+                            onTap: () {
+                              setState(() {
+                                _selectedPoint = LatLng(
+                                  collegeCoords.latitude,
+                                  collegeCoords.longitude,
+                                );
+                                _selectedLandmarkHint = 'Sapkal Knowledge Hub Campus';
+                                if (_stopNameController.text.trim().isEmpty) {
+                                  _stopNameController.text = 'College Campus';
+                                }
+                              });
+                            },
+                            child: const YbCollegeLogoMarker(
+                              key: ValueKey<String>('coordinator_college_logo_marker'),
+                              size: 40,
+                            ),
+                          ),
+                        ),
+                        Marker(
                           point: _selectedPoint,
                           width: 44,
                           height: 44,
                           alignment: Alignment.topCenter,
                           child: const Icon(
                             Icons.location_on_rounded,
+                            key: ValueKey<String>('selected_manual_pin'),
                             size: 42,
                             color: YbColors.brand700,
                           ),

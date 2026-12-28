@@ -151,7 +151,13 @@ class RiderController extends ChangeNotifier {
 
     List<StopProgressItem> base;
     if (_streamedTimeline.isNotEmpty) {
-      base = _streamedTimeline;
+      if (trip != null &&
+          _selectedTripRoute != null &&
+          !_timelineMatchesRoute(_streamedTimeline, _selectedTripRoute!, trip.direction)) {
+        base = _reconcileTimelineWithRoute(_streamedTimeline, _selectedTripRoute!, trip.direction);
+      } else {
+        base = _streamedTimeline;
+      }
     } else if (trip != null && _selectedTripRoute != null) {
       base = BidirectionalTripEngine.buildInitialTimeline(
         canonicalStops: _selectedTripRoute!.stops,
@@ -307,43 +313,25 @@ class RiderController extends ChangeNotifier {
         if (_disposed) return;
 
         _profile = results[0] as RiderProfile?;
-        _campusBuses = results[1] as List<CampusBusOverview>;
-        _campusRoutes = _mergeRoutes(_campusBuses, results[2] as List<RouteSummary>);
-
-        final resolvedSchoolId = _profile?.schoolId ?? initialSchoolId;
-        if (resolvedSchoolId.isNotEmpty && resolvedSchoolId != initialSchoolId) {
+        final loadedSchoolId = _profile?.schoolId ?? initialSchoolId;
+        var initialBuses = results[1] as List<CampusBusOverview>;
+        var initialRoutes = results[2] as List<RouteSummary>;
+        if (loadedSchoolId.isNotEmpty && loadedSchoolId != initialSchoolId) {
           _startWatchingSchoolTrips();
           final reloaded = await Future.wait<Object?>([
-            _riderRepository.fetchCampusOverview(resolvedSchoolId),
-            _riderRepository.fetchCampusRoutes(resolvedSchoolId),
+            _riderRepository.fetchCampusOverview(loadedSchoolId),
+            _riderRepository.fetchCampusRoutes(loadedSchoolId),
           ]);
           if (_disposed) return;
-          _campusBuses = reloaded[0] as List<CampusBusOverview>;
-          _campusRoutes = _mergeRoutes(_campusBuses, reloaded[1] as List<RouteSummary>);
-        } else if (resolvedSchoolId.isNotEmpty) {
+          initialBuses = reloaded[0] as List<CampusBusOverview>;
+          initialRoutes = reloaded[1] as List<RouteSummary>;
+        } else if (loadedSchoolId.isNotEmpty) {
           _startWatchingSchoolTrips();
         }
 
-        // Resolve assigned route from already-loaded campus routes/buses in memory (0 ms)
-        // before making an extra Firestore/network route read.
+        _applyFreshCampusData(freshBuses: initialBuses, freshRoutes: initialRoutes);
+
         final assignedRouteId = _profile?.assignedRouteId;
-        if (assignedRouteId != null && assignedRouteId.isNotEmpty) {
-          for (final route in _campusRoutes) {
-            if (route.id == assignedRouteId) {
-              _assignedRoute = route;
-              break;
-            }
-          }
-        }
-        if (_assignedRoute == null) {
-          for (final bus in _campusBuses) {
-            if ((assignedRouteId != null && bus.assignedRouteId == assignedRouteId && bus.routeSummary != null) ||
-                (_profile?.assignedBusId != null && bus.busId == _profile!.assignedBusId && bus.routeSummary != null)) {
-              _assignedRoute = bus.routeSummary;
-              break;
-            }
-          }
-        }
         if (_assignedRoute == null && assignedRouteId != null && assignedRouteId.isNotEmpty) {
           _assignedRoute = await _riderRepository.fetchRouteById(assignedRouteId);
           if (_disposed) return;
@@ -357,7 +345,7 @@ class RiderController extends ChangeNotifier {
       _startWatchingCampusBuses(_profile?.schoolId ?? initialSchoolId);
       unawaited(_refreshCampusFromBackendSilently(_profile?.schoolId ?? initialSchoolId));
       unawaited(_refreshActiveTripsFromBackendSilently(_profile?.schoolId ?? initialSchoolId));
-      if (_selectedTrip == null && _assignedRoute != null) {
+      if (_selectedTrip == null && _assignedRoute != null && _routePolyline.isEmpty) {
         unawaited(_loadGeometryForRoute(_assignedRoute!, TripDirection.homeToCollege));
       }
     } catch (err) {
@@ -405,19 +393,27 @@ class RiderController extends ChangeNotifier {
       _routePolyline = RoutingGeometryService.decodePolyline(trip.encodedPolyline);
     }
 
-    // Match route from already-loaded campus buses in memory (0 ms) so stop timeline renders immediately.
     if (trip.routeId.isNotEmpty) {
-      for (final bus in _campusBuses) {
-        if (bus.assignedRouteId == trip.routeId && bus.routeSummary != null) {
-          _selectedTripRoute = bus.routeSummary;
-          if (_routePolyline.isEmpty) {
-            _routePolyline = bus.routeSummary!
-                .orderedStopsFor(trip.direction)
-                .map((s) => GeoPointCoord(latitude: s.latitude, longitude: s.longitude))
-                .toList(growable: false);
-          }
+      for (final route in _campusRoutes) {
+        if (route.id == trip.routeId) {
+          _selectedTripRoute = route;
           break;
         }
+      }
+      if (_selectedTripRoute == null) {
+        for (final bus in _campusBuses) {
+          if (bus.assignedRouteId == trip.routeId && bus.routeSummary != null) {
+            _selectedTripRoute = bus.routeSummary;
+            break;
+          }
+        }
+      }
+      if (_selectedTripRoute != null &&
+          (_routePolyline.isEmpty || _selectedTripRoute!.version > trip.routeVersion)) {
+        _routePolyline = _selectedTripRoute!
+            .orderedStopsFor(trip.direction)
+            .map((s) => GeoPointCoord(latitude: s.latitude, longitude: s.longitude))
+            .toList(growable: false);
       }
     }
     _notify();
@@ -484,8 +480,19 @@ class RiderController extends ChangeNotifier {
       }
     }
 
-    if (!_disposed && _selectedTrip?.tripId == trip.tripId && _selectedTripRoute != null && (trip.encodedPolyline == null || trip.encodedPolyline!.isEmpty)) {
-      unawaited(_loadGeometryForRoute(_selectedTripRoute!, trip.direction));
+    if (!_disposed &&
+        _selectedTrip?.tripId == trip.tripId &&
+        _selectedTripRoute != null &&
+        (_selectedTripRoute!.version > trip.routeVersion ||
+            trip.encodedPolyline == null ||
+            trip.encodedPolyline!.isEmpty)) {
+      unawaited(
+        _loadGeometryForRoute(
+          _selectedTripRoute!,
+          trip.direction,
+          forceReload: _selectedTripRoute!.version > trip.routeVersion,
+        ),
+      );
     }
   }
 
@@ -825,14 +832,22 @@ class RiderController extends ChangeNotifier {
     });
   }
 
-  Future<void> _loadGeometryForRoute(RouteSummary route, TripDirection direction) async {
-    if (_routePolyline.isEmpty) {
+  Future<void> _loadGeometryForRoute(
+    RouteSummary route,
+    TripDirection direction, {
+    bool forceReload = false,
+  }) async {
+    final expectedSig = DirectionRouteGeometry.computeStopsSignature(route, direction);
+    if (_routePolyline.isEmpty || forceReload) {
       final stopPoints = route
           .orderedStopsFor(direction)
           .map((s) => GeoPointCoord(latitude: s.latitude, longitude: s.longitude))
           .toList(growable: false);
       if (stopPoints.length >= 2) {
         _routePolyline = stopPoints;
+        _notify();
+      } else if (forceReload) {
+        _routePolyline = const [];
         _notify();
       }
     }
@@ -841,6 +856,14 @@ class RiderController extends ChangeNotifier {
       direction: direction,
     );
     if (_disposed) return;
+    final activeRoute = _selectedTrip != null
+        ? _selectedTripRoute
+        : (_selectedTripRoute ?? _assignedRoute);
+    final activeDir = _selectedTrip?.direction ?? TripDirection.homeToCollege;
+    if (activeRoute != null &&
+        DirectionRouteGeometry.computeStopsSignature(activeRoute, activeDir) != expectedSig) {
+      return;
+    }
     _routePolyline = geo.points;
     _notify();
     final hasOnTripCampusBusMissing = _campusBuses.any(
@@ -877,6 +900,56 @@ class RiderController extends ChangeNotifier {
     );
   }
 
+  static bool _routesDiffer(RouteSummary? a, RouteSummary b) {
+    if (a == null) return true;
+    return DirectionRouteGeometry.computeStopsSignature(a, TripDirection.homeToCollege) !=
+            DirectionRouteGeometry.computeStopsSignature(b, TripDirection.homeToCollege) ||
+        a.name != b.name ||
+        a.isActive != b.isActive;
+  }
+
+  static bool _timelineMatchesRoute(
+    List<StopProgressItem> timeline,
+    RouteSummary route,
+    TripDirection direction,
+  ) {
+    final ordered = route.orderedStopsFor(direction);
+    if (timeline.length != ordered.length) return false;
+    for (var i = 0; i < timeline.length; i++) {
+      final tStop = timeline[i].stop;
+      final rStop = ordered[i];
+      if (tStop.name.trim() != rStop.name.trim() ||
+          (tStop.latitude - rStop.latitude).abs() > 1e-5 ||
+          (tStop.longitude - rStop.longitude).abs() > 1e-5) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static List<StopProgressItem> _reconcileTimelineWithRoute(
+    List<StopProgressItem> existingTimeline,
+    RouteSummary route,
+    TripDirection direction,
+  ) {
+    final state = BidirectionalProgressState(
+      direction: direction,
+      timeline: existingTimeline,
+    );
+    return BidirectionalTripEngine.mergeUpdatedStops(
+      state: state,
+      canonicalStops: route.stops,
+    ).timeline;
+  }
+
+  static RouteSummary _pickFresherRoute(RouteSummary? existing, RouteSummary candidate) {
+    if (existing == null) return candidate;
+    if (candidate.version > existing.version) return candidate;
+    if (candidate.version < existing.version) return existing;
+    if (candidate.stops.length >= existing.stops.length) return candidate;
+    return existing;
+  }
+
   static List<RouteSummary> _mergeRoutes(
     List<CampusBusOverview> buses,
     List<RouteSummary> directRoutes,
@@ -885,12 +958,12 @@ class RiderController extends ChangeNotifier {
     for (final bus in buses) {
       final summary = bus.routeSummary;
       if (summary != null && summary.id.isNotEmpty) {
-        byId[summary.id] = summary;
+        byId[summary.id] = _pickFresherRoute(byId[summary.id], summary);
       }
     }
     for (final route in directRoutes) {
       if (route.id.isNotEmpty && route.isActive) {
-        byId[route.id] = route;
+        byId[route.id] = _pickFresherRoute(byId[route.id], route);
       }
     }
     final list = byId.values.toList(growable: false)
@@ -908,24 +981,54 @@ class RiderController extends ChangeNotifier {
     if (freshRoutes != null || freshBuses != null) {
       _campusRoutes = _mergeRoutes(_campusBuses, freshRoutes ?? _campusRoutes);
     }
+    final routesById = <String, RouteSummary>{
+      for (final r in _campusRoutes) r.id: r,
+    };
+    if (_campusBuses.isNotEmpty && routesById.isNotEmpty) {
+      _campusBuses = _campusBuses.map((bus) {
+        final rid = bus.assignedRouteId;
+        if (rid == null) return bus;
+        final syncedRoute = routesById[rid];
+        if (syncedRoute == null || syncedRoute.version < bus.routeVersion) {
+          return bus;
+        }
+        return CampusBusOverview(
+          busId: bus.busId,
+          busNumber: bus.busNumber,
+          schoolId: bus.schoolId,
+          registrationNumber: bus.registrationNumber,
+          status: bus.status,
+          assignedRouteId: bus.assignedRouteId,
+          assignedRouteName: syncedRoute.name,
+          routeVersion: syncedRoute.version,
+          routeGeometry: bus.routeGeometry,
+          driverName: bus.driverName,
+          stops: syncedRoute.stops,
+        );
+      }).toList(growable: false);
+    }
+
     final assignedRouteId = _profile?.assignedRouteId;
     if (assignedRouteId != null && assignedRouteId.isNotEmpty) {
-      for (final route in _campusRoutes) {
-        if (route.id == assignedRouteId) {
-          _assignedRoute = route;
-          if (_selectedTrip == null && _previewedBus == null) {
-            unawaited(_loadGeometryForRoute(route, TripDirection.homeToCollege));
-          }
-          break;
+      final freshAssigned = routesById[assignedRouteId];
+      if (freshAssigned != null) {
+        final changed = _routesDiffer(_assignedRoute, freshAssigned);
+        _assignedRoute = freshAssigned;
+        if (_selectedTrip == null && _previewedBus == null && changed) {
+          unawaited(_loadGeometryForRoute(freshAssigned, TripDirection.homeToCollege, forceReload: true));
         }
       }
     }
     for (final bus in _campusBuses) {
       if ((assignedRouteId != null && bus.assignedRouteId == assignedRouteId && bus.routeSummary != null) ||
           (_profile?.assignedBusId != null && bus.busId == _profile!.assignedBusId && bus.routeSummary != null)) {
-        _assignedRoute ??= bus.routeSummary;
-        if (_selectedTrip == null && _assignedRoute != null) {
-          unawaited(_loadGeometryForRoute(_assignedRoute!, TripDirection.homeToCollege));
+        final candidate = bus.routeSummary!;
+        final changed = _assignedRoute == null || candidate.version > _assignedRoute!.version;
+        if (_assignedRoute == null || _routesDiffer(_assignedRoute, candidate) && candidate.version >= _assignedRoute!.version) {
+          _assignedRoute = candidate;
+        }
+        if (_selectedTrip == null && _previewedBus == null && _assignedRoute != null && changed) {
+          unawaited(_loadGeometryForRoute(_assignedRoute!, TripDirection.homeToCollege, forceReload: true));
         }
         break;
       }
@@ -934,17 +1037,34 @@ class RiderController extends ChangeNotifier {
       for (final bus in _campusBuses) {
         if (bus.busId == _previewedBus!.busId) {
           _previewedBus = bus;
+          final previewRoute = (bus.assignedRouteId != null ? routesById[bus.assignedRouteId] : null) ??
+              bus.routeSummary;
+          if (_selectedTrip == null && previewRoute != null && _routesDiffer(_selectedTripRoute, previewRoute)) {
+            _selectedTripRoute = previewRoute;
+            unawaited(_loadGeometryForRoute(previewRoute, TripDirection.homeToCollege, forceReload: true));
+          }
           break;
         }
       }
+    } else if (_selectedTrip == null && _selectedTripRoute != null) {
+      final freshPreview = routesById[_selectedTripRoute!.id];
+      if (freshPreview != null && _routesDiffer(_selectedTripRoute, freshPreview)) {
+        _selectedTripRoute = freshPreview;
+        unawaited(_loadGeometryForRoute(freshPreview, TripDirection.homeToCollege, forceReload: true));
+      }
     }
     if (_selectedTrip != null) {
-      for (final route in _campusRoutes) {
-        if (route.id == _selectedTrip!.routeId) {
-          _selectedTripRoute = route;
-          unawaited(_loadGeometryForRoute(route, _selectedTrip!.direction));
-          break;
+      final freshActiveRoute = routesById[_selectedTrip!.routeId];
+      if (freshActiveRoute != null && _routesDiffer(_selectedTripRoute, freshActiveRoute)) {
+        _selectedTripRoute = freshActiveRoute;
+        if (_streamedTimeline.isNotEmpty) {
+          _streamedTimeline = _reconcileTimelineWithRoute(
+            _streamedTimeline,
+            freshActiveRoute,
+            _selectedTrip!.direction,
+          );
         }
+        unawaited(_loadGeometryForRoute(freshActiveRoute, _selectedTrip!.direction, forceReload: true));
       }
     }
     _notify();

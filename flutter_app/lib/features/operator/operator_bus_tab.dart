@@ -476,6 +476,10 @@ class _OperatorBusTabState extends State<OperatorBusTab> {
 
   Widget _buildTimelineView(BuildContext context) {
     final timeline = controller.stopTimeline;
+    final railStates = computeStopRailStates(
+      timeline,
+      isLiveTrip: controller.isOnTrip,
+    );
     return ListView(
       padding: YbSpacing.screenPadding,
       children: [
@@ -506,6 +510,10 @@ class _OperatorBusTabState extends State<OperatorBusTab> {
               item: timeline[i],
               isFirst: i == 0,
               isLast: i == timeline.length - 1,
+              topLineActive: railStates[i].topLineActive,
+              bottomLineActive: railStates[i].bottomLineActive,
+              busAtNode: railStates[i].busAtNode,
+              busOnIncomingSegment: railStates[i].busOnIncomingSegment,
             ),
       ],
     );

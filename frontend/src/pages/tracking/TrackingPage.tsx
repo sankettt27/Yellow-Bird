@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MapContainer, TileLayer, Marker, Popup, useMap, Polyline, CircleMarker, Circle } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -16,6 +16,11 @@ import {
 import api from '@/lib/api';
 import type { LocationData, Bus, RouteStop } from '@/types';
 import { wsClient } from '@/lib/socket';
+import {
+  collegeLogoIcon,
+  DEFAULT_COLLEGE_NAME,
+  resolveCollegeCoords,
+} from '@/lib/collegeMarker';
 import { subscribeAllFirestoreBuses, subscribeAllRtdbBuses, type BusTelemetryStatus } from '@/lib/firebaseLive';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -63,28 +68,7 @@ function createBusIcon(speed: number, isSelected: boolean) {
 }
 
 // ─── Custom School Marker Icon ────────────────────────────────────
-const schoolIcon = L.divIcon({
-  html: `
-    <div style="position:relative;width:40px;height:40px;">
-      <div style="
-        position:absolute;inset:4px;
-        background:#10b981;
-        border-radius:50%;
-        border:3px solid white;
-        box-shadow:0 4px 12px #10b98166;
-        display:flex;align-items:center;justify-content:center;
-      ">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 19v-4"/><path d="M4 10V6"/><path d="M4 6l8-4 8 4"/><path d="M20 6v13"/><path d="M10 19v-5a2 2 0 0 1 2-2h0a2 2 0 0 1 2 2v5"/><path d="M8 10h8"/><path d="M2 19h20"/>
-        </svg>
-      </div>
-    </div>
-  `,
-  className: 'custom-school-icon',
-  iconSize: [40, 40],
-  iconAnchor: [20, 20],
-  popupAnchor: [0, -20],
-});
+const schoolIcon = collegeLogoIcon;
 
 // ─── Map Auto-Center Helper ────────────────────────────────────
 function MapCenterController({ locations }: { locations: Record<string, LocationData> }) {
@@ -113,6 +97,7 @@ function SpeedBadge({ speed }: { speed: number }) {
 
 // ─── Main Component ────────────────────────────────────────────
 export function TrackingPage() {
+  const queryClient = useQueryClient();
   const [locations, setLocations] = useState<Record<string, LocationData>>({});
   const [rtdbTelemetry, setRtdbTelemetry] = useState<Record<string, BusTelemetryStatus>>({});
   const [locationHistory, setLocationHistory] = useState<Record<string, [number, number][]>>({});
@@ -131,11 +116,11 @@ export function TrackingPage() {
     },
     staleTime: 5 * 60 * 1000, // Cache for 5 minutes
   });
-  const schoolCoords: [number, number] = [
-    settingsData?.school?.latitude ?? 20.0003,
-    settingsData?.school?.longitude ?? 73.7845,
-  ];
-  const schoolName = settingsData?.school?.name ?? 'Our School';
+  const schoolCoords: [number, number] = resolveCollegeCoords(
+    settingsData?.school?.latitude,
+    settingsData?.school?.longitude,
+  );
+  const schoolName = settingsData?.school?.name ?? DEFAULT_COLLEGE_NAME;
 
   const { data: busesData } = useQuery({
     queryKey: ['buses-all'],
@@ -232,6 +217,9 @@ export function TrackingPage() {
         
         setLastRefresh(new Date());
         setUpdateCount(c => c + 1);
+      } else if (msg.type === 'ROUTE_UPDATED') {
+        queryClient.invalidateQueries({ queryKey: ['buses-all'] });
+        queryClient.invalidateQueries({ queryKey: ['route-stops'] });
       }
     };
 

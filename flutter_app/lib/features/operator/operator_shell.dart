@@ -98,8 +98,8 @@ class _OperatorShellState extends State<OperatorShell> with WidgetsBindingObserv
       operatorRepository: opRepo,
       locationService: locationService,
       initialApprovedRoutes: _operatorController.authorizedRoutes,
-      onApprovedRouteUpdated: (_) {
-        void _ = _operatorController.loadWorkspace();
+      onApprovedRouteUpdated: (updated) {
+        _operatorController.applyUpdatedRoute(updated);
       },
     );
 

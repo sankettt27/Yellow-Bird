@@ -15,6 +15,11 @@ import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, Marker } from '
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import api from '@/lib/api';
+import {
+  collegeLogoIcon,
+  DEFAULT_COLLEGE_NAME,
+  resolveCollegeCoords,
+} from '@/lib/collegeMarker';
 import { WebSocketManager } from '@/lib/socket';
 import type { PaginatedResponse } from '@/types';
 
@@ -164,11 +169,11 @@ function TripDetailModal({ trip, onClose }: { trip: TripItem; onClose: () => voi
     },
     staleTime: 5 * 60 * 1000,
   });
-  const schoolCoords: [number, number] = [
-    settingsData?.school?.latitude ?? 20.0003,
-    settingsData?.school?.longitude ?? 73.7845,
-  ];
-  const schoolName = settingsData?.school?.name ?? 'Our School';
+  const schoolCoords: [number, number] = resolveCollegeCoords(
+    settingsData?.school?.latitude,
+    settingsData?.school?.longitude,
+  );
+  const schoolName = settingsData?.school?.name ?? DEFAULT_COLLEGE_NAME;
 
   const locations = data?.locations ?? [];
   const polyline = locations.map(l => [l.latitude, l.longitude] as [number, number]);
@@ -454,28 +459,7 @@ function TripDetailModal({ trip, onClose }: { trip: TripItem; onClose: () => voi
 // ─── Main Page ────────────────────────────────────────────────
 
 // ─── Custom School Marker Icon ────────────────────────────────────
-const schoolIcon = L.divIcon({
-  html: `
-    <div style="position:relative;width:40px;height:40px;">
-      <div style="
-        position:absolute;inset:4px;
-        background:#10b981;
-        border-radius:50%;
-        border:3px solid white;
-        box-shadow:0 4px 12px #10b98166;
-        display:flex;align-items:center;justify-content:center;
-      ">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 19v-4"/><path d="M4 10V6"/><path d="M4 6l8-4 8 4"/><path d="M20 6v13"/><path d="M10 19v-5a2 2 0 0 1 2-2h0a2 2 0 0 1 2 2v5"/><path d="M8 10h8"/><path d="M2 19h20"/>
-        </svg>
-      </div>
-    </div>
-  `,
-  className: 'custom-school-icon',
-  iconSize: [40, 40],
-  iconAnchor: [20, 20],
-  popupAnchor: [0, -20],
-});
+const schoolIcon = collegeLogoIcon;
 
 export function TripsPage() {
   const queryClient = useQueryClient();
@@ -492,7 +476,7 @@ export function TripsPage() {
 
     // @ts-ignore
     ws.onMessageCallback = (msg: any) => {
-      if (msg.type === 'TRIP_STARTED' || msg.type === 'TRIP_ENDED') {
+      if (msg.type === 'TRIP_STARTED' || msg.type === 'TRIP_ENDED' || msg.type === 'ROUTE_UPDATED') {
         // Instantly refresh the trips list
         queryClient.invalidateQueries({ queryKey: ['trips'] });
       }

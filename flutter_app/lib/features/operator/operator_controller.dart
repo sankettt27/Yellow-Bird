@@ -679,6 +679,17 @@ class OperatorController extends ChangeNotifier {
       // Do not overwrite an active in-memory BidirectionalProgressState that already has
       // corridor proximity envelopes and newer progression samples from this device.
       if (existing != null && existing.lastSampleTime != null) {
+        final incomingSig = _timelineStopsSignature(items);
+        final existingSig = _timelineStopsSignature(existing.timeline);
+        if (incomingSig != existingSig) {
+          final mergedStops = items.map((e) => e.stop).toList(growable: false);
+          _progressState = BidirectionalTripEngine.mergeUpdatedStops(
+            state: existing,
+            canonicalStops: mergedStops,
+          );
+          _notify();
+          return;
+        }
         final localClosed = existing.timeline
             .where((s) =>
                 s.status == StopStatus.covered ||
@@ -744,16 +755,20 @@ class OperatorController extends ChangeNotifier {
     final stopPoints = orderedStops
         .map((s) => GeoPointCoord(latitude: s.latitude, longitude: s.longitude))
         .toList(growable: false);
+    final stopSig = DirectionRouteGeometry.computeStopsSignature(route, direction);
     if (_activeGeometry == null ||
         _activeGeometry!.routeId != route.id ||
         _activeGeometry!.routeVersion != route.version ||
-        _activeGeometry!.direction != direction) {
+        _activeGeometry!.direction != direction ||
+        (_activeGeometry!.stopsSignature.isNotEmpty &&
+            _activeGeometry!.stopsSignature != stopSig)) {
       _activeGeometry = DirectionRouteGeometry(
         routeId: route.id,
         routeVersion: route.version,
         direction: direction,
         points: stopPoints,
         encodedPolyline: RoutingGeometryService.encodePolyline(stopPoints),
+        stopsSignature: stopSig,
       );
       _notify();
     }
@@ -763,11 +778,104 @@ class OperatorController extends ChangeNotifier {
       direction: direction,
     );
     if (_disposed) return;
-    if (selectedRoute?.id != route.id || (_activeTrip?.direction ?? _selectedDirection) != direction) {
+    final latestRoute = selectedRoute;
+    if (latestRoute?.id != route.id || (_activeTrip?.direction ?? _selectedDirection) != direction) {
       return;
     }
-    _activeGeometry = resolved;
+    if (DirectionRouteGeometry.computeStopsSignature(latestRoute!, direction) != stopSig) {
+      return;
+    }
+    _activeGeometry = DirectionRouteGeometry(
+      routeId: resolved.routeId,
+      routeVersion: resolved.routeVersion,
+      direction: resolved.direction,
+      points: resolved.points,
+      encodedPolyline: resolved.encodedPolyline,
+      totalDistanceKm: resolved.totalDistanceKm,
+      totalDurationMinutes: resolved.totalDurationMinutes,
+      isRoadGeometry: resolved.isRoadGeometry,
+      stopsSignature: stopSig,
+    );
     _notify();
+  }
+
+  /// Applies a coordinator-edited route in memory immediately so the Coordinator
+  /// and active trip views reflect changes before Firestore/backend finishes round-tripping.
+  void applyUpdatedRoute(RouteSummary updated) {
+    if (_disposed) return;
+    final currentWs = _workspace;
+    if (currentWs != null) {
+      final updatedRoutes = <RouteSummary>[
+        for (final r in currentWs.authorizedRoutes) r.id == updated.id ? updated : r,
+        if (!currentWs.authorizedRoutes.any((r) => r.id == updated.id)) updated,
+      ];
+      final updatedBuses = currentWs.authorizedBuses
+          .map(
+            (b) => b.assignedRouteId == updated.id
+                ? BusInfo(
+                    id: b.id,
+                    busNumber: b.busNumber,
+                    schoolId: b.schoolId,
+                    registrationNumber: b.registrationNumber,
+                    model: b.model,
+                    assignedRouteId: b.assignedRouteId,
+                    routeName: updated.name,
+                    capacity: b.capacity,
+                    status: b.status,
+                  )
+                : b,
+          )
+          .toList(growable: false);
+      final currentBus = currentWs.assignedBus;
+      final nextBus = (currentBus != null && currentBus.assignedRouteId == updated.id)
+          ? BusInfo(
+              id: currentBus.id,
+              busNumber: currentBus.busNumber,
+              schoolId: currentBus.schoolId,
+              registrationNumber: currentBus.registrationNumber,
+              model: currentBus.model,
+              assignedRouteId: currentBus.assignedRouteId,
+              routeName: updated.name,
+              capacity: currentBus.capacity,
+              status: currentBus.status,
+            )
+          : currentBus;
+      _workspace = OperatorWorkspace(
+        profile: currentWs.profile,
+        assignedBus: nextBus,
+        authorizedBuses: updatedBuses,
+        authorizedRoutes: updatedRoutes,
+        passengers: currentWs.passengers,
+        parentUserIds: currentWs.parentUserIds,
+      );
+    }
+
+    if (isOnTrip && _progressState != null) {
+      final activeRouteId = _activeTrip?.routeId ?? _selectedRouteId;
+      if (activeRouteId == updated.id) {
+        _progressState = BidirectionalTripEngine.mergeUpdatedStops(
+          state: _progressState!,
+          canonicalStops: updated.stops,
+        );
+      }
+    }
+
+    if (selectedRoute?.id == updated.id || _activeTrip?.routeId == updated.id) {
+      unawaited(_refreshGeometry());
+    }
+    _notify();
+    unawaited(loadWorkspace());
+  }
+
+  static String _timelineStopsSignature(List<StopProgressItem> items) {
+    final buffer = StringBuffer('${items.length}:');
+    for (final item in items) {
+      final s = item.stop;
+      buffer.write(
+        '${s.stopId}|${s.name.trim()}|${s.latitude.toStringAsFixed(5)},${s.longitude.toStringAsFixed(5)};',
+      );
+    }
+    return buffer.toString();
   }
 
   void _bindSchoolTripsStream() {
@@ -794,6 +902,13 @@ class OperatorController extends ChangeNotifier {
     _workspaceSub = repo.watchOperatorWorkspace(_user).listen(
       (fresh) {
         if (_disposed || fresh == null) return;
+        final prevRoute = selectedRoute;
+        final prevSig = prevRoute != null
+            ? DirectionRouteGeometry.computeStopsSignature(
+                prevRoute,
+                _activeTrip?.direction ?? _selectedDirection,
+              )
+            : null;
         _workspace = fresh;
         _bindSchoolTripsStream();
         if (!isOnTrip) {
@@ -809,6 +924,21 @@ class OperatorController extends ChangeNotifier {
             _syncDefaultRouteForSelectedBus();
           }
           unawaited(_refreshGeometry());
+        } else {
+          final updatedRoute = selectedRoute;
+          if (updatedRoute != null) {
+            final dir = _activeTrip?.direction ?? _selectedDirection;
+            final nextSig = DirectionRouteGeometry.computeStopsSignature(updatedRoute, dir);
+            if (prevSig != null && nextSig != prevSig) {
+              if (_progressState != null) {
+                _progressState = BidirectionalTripEngine.mergeUpdatedStops(
+                  state: _progressState!,
+                  canonicalStops: updatedRoute.stops,
+                );
+              }
+              unawaited(_refreshGeometry());
+            }
+          }
         }
         _notify();
       },

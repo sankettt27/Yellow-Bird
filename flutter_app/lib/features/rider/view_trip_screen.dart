@@ -213,6 +213,14 @@ class _ViewTripViewState extends State<ViewTripView> {
     final isEnded = trip?.health == TelemetryHealth.ended || telemetry?.health == TelemetryHealth.ended;
     final nextStopId = _controller.nextStopItem?.stop.stopId;
     final highlightedStopId = _controller.highlightedStopId;
+    final collegeCoords = resolveCollegeCoordinates(
+      schoolLatitude: _controller.profile?.schoolLatitude,
+      schoolLongitude: _controller.profile?.schoolLongitude,
+      stops: timeline.map(
+        (t) => (name: t.stop.name, latitude: t.stop.latitude, longitude: t.stop.longitude),
+      ),
+    );
+    final collegeStopIdx = timeline.indexWhere((t) => isCollegeStopName(t.stop.name));
     final assignedItem = timeline.cast<StopProgressItem?>().firstWhere(
           (i) => i != null && i.isAssignedStop,
           orElse: () => null,
@@ -260,20 +268,48 @@ class _ViewTripViewState extends State<ViewTripView> {
                     MarkerLayer(
                       markers: [
                         for (var i = 0; i < timeline.length; i++)
-                          _buildStopMarker(
-                            item: timeline[i],
-                            isFirst: i == 0,
-                            isLast: i == timeline.length - 1,
-                            isSelected: timeline[i].stop.stopId == highlightedStopId,
-                            isNext: timeline[i].stop.stopId == nextStopId,
+                          if (i != collegeStopIdx)
+                            _buildStopMarker(
+                              item: timeline[i],
+                              isFirst: i == 0,
+                              isLast: i == timeline.length - 1,
+                              isSelected: timeline[i].stop.stopId == highlightedStopId,
+                              isNext: timeline[i].stop.stopId == nextStopId,
+                            ),
+                        Marker(
+                          point: LatLng(collegeCoords.latitude, collegeCoords.longitude),
+                          width: (collegeStopIdx >= 0 &&
+                                  timeline[collegeStopIdx].stop.stopId == highlightedStopId)
+                              ? 48
+                              : 42,
+                          height: (collegeStopIdx >= 0 &&
+                                  timeline[collegeStopIdx].stop.stopId == highlightedStopId)
+                              ? 48
+                              : 42,
+                          child: GestureDetector(
+                            onTap: collegeStopIdx >= 0
+                                ? () => _controller.selectStopManually(
+                                      timeline[collegeStopIdx].stop.stopId,
+                                    )
+                                : null,
+                            child: YbCollegeLogoMarker(
+                              key: const ValueKey<String>('college_logo_map_marker'),
+                              size: (collegeStopIdx >= 0 &&
+                                      timeline[collegeStopIdx].stop.stopId == highlightedStopId)
+                                  ? 44
+                                  : 38,
+                              isSelected: collegeStopIdx >= 0 &&
+                                  timeline[collegeStopIdx].stop.stopId == highlightedStopId,
+                            ),
                           ),
+                        ),
                         if (showBus && busPoint != null && trip != null)
                           Marker(
-                            key: const ValueKey<String>('live_bus_symbol_marker'),
                             point: LatLng(busPoint.latitude, busPoint.longitude),
                             width: 92,
                             height: 74,
                             child: _BusLocationMarker(
+                              key: const ValueKey<String>('live_bus_symbol_marker'),
                               busNumber: trip.busNumber,
                               heading: busPoint.heading,
                               isMoving: busPoint.speedKmh > 1.0,
@@ -310,7 +346,7 @@ class _ViewTripViewState extends State<ViewTripView> {
             _MapLegendDot(color: YbColors.studioInk, label: 'Start'),
             _MapLegendDot(color: YbColors.brand400, label: 'Next'),
             _MapLegendDot(color: YbColors.studioAssignedText, label: 'Your Stop'),
-            _MapLegendDot(color: YbColors.brand600, label: 'College'),
+            _CollegeLegendItem(label: 'College'),
           ],
         ),
         const SizedBox(height: 16),
@@ -364,6 +400,9 @@ class _ViewTripViewState extends State<ViewTripView> {
     final selectedDetail = _controller.selectedStopDetail;
     final isManual =
         selectedDetail != null && _controller.manualSelectedStopId == selectedDetail.stop.stopId;
+    final trip = _controller.selectedTrip;
+    final isLiveTrip = trip != null && trip.health != TelemetryHealth.ended;
+    final railStates = computeStopRailStates(timeline, isLiveTrip: isLiveTrip);
 
     return ListView(
       children: [
@@ -393,6 +432,10 @@ class _ViewTripViewState extends State<ViewTripView> {
                   isLast: i == timeline.length - 1,
                   isHighlighted: _controller.highlightedStopId == timeline[i].stop.stopId,
                   timeSubtitle: _formatActualTimes(timeline[i]),
+                  topLineActive: railStates[i].topLineActive,
+                  bottomLineActive: railStates[i].bottomLineActive,
+                  busAtNode: railStates[i].busAtNode,
+                  busOnIncomingSegment: railStates[i].busOnIncomingSegment,
                   onTap: () => _controller.selectStopManually(timeline[i].stop.stopId),
                 ),
             ],
@@ -469,6 +512,7 @@ class _ViewTripViewState extends State<ViewTripView> {
 
 class _BusLocationMarker extends StatelessWidget {
   const _BusLocationMarker({
+    super.key,
     required this.busNumber,
     required this.heading,
     required this.isMoving,
@@ -590,6 +634,27 @@ class _BusLegendItem extends StatelessWidget {
             ),
           ),
         ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: YbColors.studioInk),
+        ),
+      ],
+    );
+  }
+}
+
+class _CollegeLegendItem extends StatelessWidget {
+  const _CollegeLegendItem({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const YbCollegeLogoMarker(size: 16),
         const SizedBox(width: 4),
         Text(
           label,

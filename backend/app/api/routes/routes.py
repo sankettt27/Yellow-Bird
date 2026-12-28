@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.firebase_bridge import firestore_commit_writes
-from app.core.firebase_sync import schedule_firebase_sync
+from app.core.firebase_sync import schedule_firebase_sync, sync_route_update_to_firebase
 from app.core.geocoding import nearby_nashik_landmarks, reverse_geocode, search_nashik_landmarks
 from app.models.bus import Bus
 from app.models.driver import Driver
@@ -267,10 +267,31 @@ async def update_route(
 
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(route, key, value)
+    route.version = (route.version or 1) + 1
 
     await db.commit()
     await db.refresh(route)
+    await sync_route_update_to_firebase(db, route.id)
     schedule_firebase_sync()
+    try:
+        from app.websockets.manager import manager
+
+        affected_buses = (
+            await db.execute(select(Bus).where(Bus.assigned_route_id == route.id))
+        ).scalars().all()
+        for b in affected_buses:
+            await manager.broadcast_event(
+                bus_id=b.id,
+                event_type="ROUTE_UPDATED",
+                payload={
+                    "message": "Route updated by administrator.",
+                    "route_id": route.id,
+                    "route_name": route.name,
+                    "version": route.version,
+                },
+            )
+    except Exception:
+        pass
     return RouteResponse.model_validate(route)
 
 
